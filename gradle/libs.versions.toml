@@ -6,7 +6,7 @@
 [versions]
 stonecutter = "0.9.7"
 foojay = "1.0.0"
-moddev = "2.0.143"
+moddev = "2.0.148"
 loom = "1.18.3"
 gson = "2.14.0"
 junit = "6.1.3"
