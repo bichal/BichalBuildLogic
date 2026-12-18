@@ -52,6 +52,9 @@ path = ".github/workflows/ci.yml"
 [[file]]
 path = ".github/workflows/descriptions.yml"
 
+[[file]]
+path = ".github/workflows/publish.yml"
+
 # Lines between the bichal-build-logic markers of .gitignore; the rest of the
 # file belongs to the mod.
 [gitignore]

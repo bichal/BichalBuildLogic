@@ -1,0 +1,37 @@
+# Managed by bichal-build-logic (shared/mod/.github/workflows/publish.yml): `bichal sync`
+# overwrites this file. Uploads the jars of an existing GitHub release to the chosen
+# sites without building (bichal-build-logic's mod-republish.yml), for a release whose
+# upload to one site failed. Run it from the Actions tab: Publish release, with the tag
+# and the targets. Secrets: MODRINTH_TOKEN, CURSEFORGE_TOKEN.
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag whose jars are uploaded (e.g. v0.3.2)"
+        type: string
+        required: true
+      targets:
+        description: "Sites to upload to: modrinth, curseforge or github"
+        type: string
+        default: modrinth
+
+# No token permissions by default; the job grants what mod-republish.yml needs.
+permissions: {}
+
+concurrency:
+  group: publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+    uses: bichal/BichalBuildLogic/.github/workflows/mod-republish.yml@BICHAL_BUILD_LOGIC_SHA
+    with:
+      tag: ${{ inputs.tag }}
+      targets: ${{ inputs.targets }}
+    secrets:
+      MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+      CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}

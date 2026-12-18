@@ -1,0 +1,72 @@
+name: Mod republish (reusable)
+
+# Called by a mod's publish.yml. Uploads the jars of an existing GitHub release to
+# the chosen sites without building anything: for a release whose upload to one
+# site failed (a token missing or without permissions) after ci.yml had built and
+# released it. Same publisher as mod-release.yml, minus the build.
+#
+# Re-running is safe for Modrinth (existing versions are skipped). CurseForge's API
+# cannot list uploaded files, so run it for CurseForge only when that upload failed.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag whose jars are uploaded (e.g. v0.3.2)
+        type: string
+        required: true
+      targets:
+        description: Comma-separated subset of github,modrinth,curseforge
+        type: string
+        default: modrinth
+      build-logic-ref:
+        description: bichal-build-logic commit for the publisher (default the commit of this workflow)
+        type: string
+        default: ""
+    secrets:
+      MODRINTH_TOKEN:
+        required: false
+      CURSEFORGE_TOKEN:
+        required: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+      TARGETS: ${{ inputs.targets }}
+      PUBLISH: bichal-build-logic/publishing/bichal_publish.py
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          path: mod
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: bichal/BichalBuildLogic
+          ref: ${{ inputs.build-logic-ref || job.workflow_sha }}
+          path: bichal-build-logic
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - run: pip install --quiet markdown-it-py
+
+      - name: Download the release jars
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$TAG" -R "$GITHUB_REPOSITORY" --pattern '*.jar' -D dist
+
+      - name: Check
+        run: python3 "$PUBLISH" check --mod mod --dist dist --out out --tag "$TAG"
+
+      - name: Publish
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+        run: python3 "$PUBLISH" publish --mod mod --dist dist --out out --targets "$TARGETS" --tag "$TAG"
