@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """bichal: one tool for every mod built on bichal-build-logic.
 
-  bichal mods                      list the mods in mods.toml, their checkout and sync state
-  bichal sync [MOD...|--all]       write the shared files (wrapper, settings, CI callers,
+  bichal mods [--select K] [--exclude K]
+                                   list the mods in mods.toml, their checkout and sync state
+                                   (K: comma-separated keys; --exclude wins over --select)
+  bichal sync [MOD...|--all [--exclude K]]
+                                   write the shared files (wrapper, settings, CI callers,
                                    licenses, NOTICE, README blocks, .gitignore block)
   bichal check [MOD...|--all]      same, but only report what differs (exit 1 if anything)
   bichal vendor [MOD...] [NAME]    fetch the third-party sources a mod's [vendor.*] pins (CI does it before building natives)
@@ -49,13 +52,14 @@ from bichal_mod import BUILD_LOGIC, DEFAULT_TOKEN, MOD_TOML, BichalError, load_d
 SECRETS = ("MODRINTH_TOKEN", "CURSEFORGE_TOKEN", "BICHAL_SYNC_TOKEN", "PANZER_SYNC_TOKEN")
 
 
-def resolve_mods(names: list[str], all_mods: bool) -> list[Path]:
+def resolve_mods(names: list[str], all_mods: bool, exclude: str = "") -> list[Path]:
     known = {m.key: m for m in registry()}
     if all_mods:
-        missing = [m.key for m in known.values() if m.path is None]
+        chosen = select_mods("all", exclude)
+        missing = [m.key for m in chosen if m.path is None]
         if missing:
             print(f"note: no local checkout for {', '.join(missing)} (set BICHAL_MODS_DIR)", file=sys.stderr)
-        return [m.path for m in known.values() if m.path is not None]
+        return [m.path for m in chosen if m.path is not None]
     if not names:
         names = ["."]
     paths = []
@@ -70,17 +74,23 @@ def resolve_mods(names: list[str], all_mods: bool) -> list[Path]:
     return paths
 
 
-def select_mods(select: str) -> list:
-    """mods.toml entries for a --select value: "all" (or empty), or comma-separated
-    keys in any case. Unknown keys are an error rather than an empty selection."""
+def _keys(value: str) -> list[str]:
+    return [k.strip().lower() for k in (value or "").split(",") if k.strip()]
+
+
+def select_mods(select: str, exclude: str = "") -> list:
+    """mods.toml entries for a --select value ("all" or empty, or comma-separated keys in
+    any case), minus the --exclude keys. Unknown keys are an error rather than an empty
+    selection, so a typo cannot silently test nothing or skip nothing."""
     known = registry()
-    keys = [k.strip().lower() for k in (select or "").split(",") if k.strip()]
-    if not keys or keys == ["all"]:
-        return known
-    unknown = [k for k in keys if k not in {m.key for m in known}]
+    all_keys = {m.key for m in known}
+    keys = _keys(select)
+    excluded = _keys(exclude)
+    unknown = [k for k in keys if k != "all" and k not in all_keys] + [k for k in excluded if k not in all_keys]
     if unknown:
-        raise BichalError(f"unknown mod(s) {', '.join(unknown)}; mods.toml has {', '.join(m.key for m in known)}")
-    return [m for m in known if m.key in keys]
+        raise BichalError(f"unknown mod(s) {', '.join(unknown)}; mods.toml has {', '.join(sorted(all_keys))}")
+    chosen = known if not keys or keys == ["all"] else [m for m in known if m.key in keys]
+    return [m for m in chosen if m.key not in excluded]
 
 
 def git(root: Path, *args: str, check: bool = True) -> str:
@@ -95,7 +105,7 @@ def git(root: Path, *args: str, check: bool = True) -> str:
 
 def cmd_sync(args, write: bool) -> int:
     dirty = 0
-    for root in resolve_mods(args.mods, args.all):
+    for root in resolve_mods(args.mods, args.all, args.exclude):
         mod = load_mod(root)
         plan = bichal_sync.plan(mod)
         label = f"{mod.name} ({root})"
@@ -129,7 +139,7 @@ def cmd_vendor(args) -> int:
 
 def cmd_mods(args) -> int:
     rows = []
-    for m in select_mods(args.select):
+    for m in select_mods(args.select, args.exclude):
         state = "no checkout"
         if m.path:
             try:
@@ -256,7 +266,7 @@ def cmd_doctor(args) -> int:
 def cmd_token(args) -> int:
     """Checks each sync token against the mods that use it (mods.toml `token`)."""
     import bichal_token
-    mods = select_mods(args.select)
+    mods = select_mods(args.select, args.exclude)
     names = sorted({m.token for m in mods}) or [DEFAULT_TOKEN]
     lines, warnings, failed = [], [], []
     ok, usable = True, False
@@ -405,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         s = sub.add_parser(name, help=f"{name} the shared files of mods")
         s.add_argument("mods", nargs="*")
         s.add_argument("--all", action="store_true", help="every mod in mods.toml with a local checkout")
+        s.add_argument("--exclude", default="", help="with --all: comma-separated keys to skip")
         s.add_argument("--diff", action="store_true", help="show what changes")
         s.add_argument("--ci", action="store_true", help="GitHub annotations instead of plain notes")
     s = sub.add_parser("vendor", help="fetch the pinned third-party sources of mods")
@@ -416,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("mods", help="list the mods")
     s.add_argument("--json", action="store_true")
     s.add_argument("--select", default="all", help="comma-separated keys, or all")
+    s.add_argument("--exclude", default="", help="comma-separated keys to leave out")
     s = sub.add_parser("new", help="scaffold a new mod")
     s.add_argument("dir")
     s.add_argument("--id", required=True)
@@ -434,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("token-check", help="check BICHAL_SYNC_TOKEN against every mod repository")
     s.add_argument("--summary", help="also append the report to this file (GitHub step summary)")
     s.add_argument("--select", default="all", help="comma-separated keys from mods.toml, or all")
+    s.add_argument("--exclude", default="", help="comma-separated keys to leave out")
     s.add_argument("--read-only", action="store_true", help="only reading is needed (e.g. to build)")
     s.add_argument("--gate", action="store_true",
                    help="fail only if the token works for no selected repository (CI pre-check)")

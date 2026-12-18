@@ -318,6 +318,32 @@ class Selection(unittest.TestCase):
         self.assertTrue(next(m for m in bichal.select_mods("halo")).private)
         self.assertFalse(next(m for m in bichal.select_mods("velox")).private)
 
+    def test_exclude_removes_keys_from_all_or_from_a_selection(self):
+        everything = [m.key for m in bichal.select_mods("all")]
+        without = [m.key for m in bichal.select_mods("all", "Celeris, tessera")]
+        self.assertEqual(without, [k for k in everything if k not in ("celeris", "tessera")])
+        self.assertEqual([m.key for m in bichal.select_mods("celeris,velox", "velox")], ["celeris"])
+
+    def test_exclude_wins_over_select_and_can_leave_nothing(self):
+        self.assertEqual(bichal.select_mods("celeris", "celeris"), [])
+
+    def test_unknown_exclude_key_is_an_error_not_a_silent_no_op(self):
+        with self.assertRaises(BichalError):
+            bichal.select_mods("all", "celeriss")
+        self.assertEqual(bichal.main(["mods", "--exclude", "nope"]), 2)
+
+    def test_exclude_all_is_refused(self):
+        with self.assertRaises(BichalError):
+            bichal.select_mods("all", "all")
+
+    def test_mods_listing_honours_exclude(self):
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(bichal.main(["mods", "--json", "--select", "celeris,tessera", "--exclude", "tessera"]), 0)
+        self.assertEqual([m["key"] for m in json.loads(out.getvalue())], ["celeris"])
+
 
 PROFILE_TOML = textwrap.dedent('''
     [mod]

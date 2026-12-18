@@ -3,8 +3,7 @@ name: Mods
 # Control center for every mod in mods.toml, run from bichal-build-logic:
 #
 #   push to main   when shared/, legal/, tools/, the wrapper or the common TOML
-#                    change: sync, i.e. commit the updated shared files straight
-#                    to each mod's main (which then runs the mod's own CI)
+#                    change: check only (report what differs, write nothing)
 #   manual run       action:
 #                      check    report what differs, change nothing
 #                      sync     as on push
@@ -17,6 +16,8 @@ name: Mods
 #                      token    check BICHAL_SYNC_TOKEN against every mod: valid,
 #                               repositories visible, fetch and push allowed
 #
+# Sync is a manual run: choose the mods with `mods` (comma-separated keys, default all)
+# and leave some out with `exclude` (wins over mods), e.g. mods=celeris,tessera, action=sync.
 # Needs the BICHAL_SYNC_TOKEN secret (and PANZER_SYNC_TOKEN for a mod whose
 # `token` in mods.toml says so): a fine-grained token with Contents and
 # Workflows read/write on the mod repositories (see .env.example). Without it,
@@ -46,6 +47,10 @@ on:
         description: Comma-separated keys from mods.toml, or "all"
         type: string
         default: all
+      exclude:
+        description: "Comma-separated keys to leave out (wins over mods)"
+        type: string
+        default: ""
       versions:
         description: "build: Minecraft versions to build (comma-separated; may name versions a mod still excludes); compat: build versions whose claims to check"
         type: string
@@ -67,8 +72,9 @@ jobs:
       - uses: actions/checkout@v7
       - id: mods
         env:
-          ACTION: ${{ inputs.action || 'sync' }}
+          ACTION: ${{ inputs.action || (github.event_name == 'push' && 'check' || 'sync') }}
           SELECT: ${{ inputs.mods || 'all' }}
+          EXCLUDE: ${{ inputs.exclude }}
         run: |
           action="$ACTION"
           if [ "$HAS_TOKEN" != "true" ] && { [ "$action" = sync ] || [ "$action" = release ]; }; then
@@ -76,7 +82,7 @@ jobs:
             action=check
           fi
           echo "action=$action" >> "$GITHUB_OUTPUT"
-          mods=$(python3 tools/bichal.py mods --json --select "$SELECT")
+          mods=$(python3 tools/bichal.py mods --json --select "$SELECT" --exclude "$EXCLUDE")
           # Without the token a private mod cannot even be checked out.
           if [ "$HAS_TOKEN" != "true" ] && { [ "$action" = build ] || [ "$action" = compat ] || [ "$action" = check ]; }; then
             skipped=$(echo "$mods" | python3 -c 'import json,sys; print(" ".join(m["repo"] for m in json.load(sys.stdin) if m["private"]))')
@@ -95,8 +101,9 @@ jobs:
           BICHAL_SYNC_TOKEN: ${{ secrets.BICHAL_SYNC_TOKEN }}
           PANZER_SYNC_TOKEN: ${{ secrets.PANZER_SYNC_TOKEN }}
           SELECT: ${{ inputs.mods || 'all' }}
+          EXCLUDE: ${{ inputs.exclude }}
           READ_ONLY: ${{ (steps.mods.outputs.action == 'build' || steps.mods.outputs.action == 'compat') && '--read-only' || '' }}
-        run: python3 tools/bichal.py token-check --gate --select "$SELECT" $READ_ONLY --summary "$GITHUB_STEP_SUMMARY"
+        run: python3 tools/bichal.py token-check --gate --select "$SELECT" --exclude "$EXCLUDE" $READ_ONLY --summary "$GITHUB_STEP_SUMMARY"
 
   sync:
     needs: plan
@@ -176,7 +183,8 @@ jobs:
           BICHAL_SYNC_TOKEN: ${{ secrets.BICHAL_SYNC_TOKEN }}
           PANZER_SYNC_TOKEN: ${{ secrets.PANZER_SYNC_TOKEN }}
           SELECT: ${{ inputs.mods || 'all' }}
-        run: python3 tools/bichal.py token-check --select "$SELECT" --summary "$GITHUB_STEP_SUMMARY"
+          EXCLUDE: ${{ inputs.exclude }}
+        run: python3 tools/bichal.py token-check --select "$SELECT" --exclude "$EXCLUDE" --summary "$GITHUB_STEP_SUMMARY"
 
   build:
     needs: plan
