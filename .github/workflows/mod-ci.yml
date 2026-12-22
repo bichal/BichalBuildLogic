@@ -179,21 +179,32 @@ jobs:
         run: bash "${{ matrix.script }}"
 
       # Builds every ISA variant the project has and runs its CTest suite (e.g.
-      # cp_selftest checks each one the runner's CPU supports).
+      # cp_selftest checks each one the runner's CPU supports), but for a platform
+      # built on a machine of another kind (cmake_args), which cannot run it.
       - name: CMake build and self-test
         if: matrix.script == ''
         env:
           CMAKE_DIR: ${{ matrix.cmake_dir }}
+          CMAKE_ARGS: ${{ matrix.cmake_args }}
           PLATFORM: ${{ matrix.platform }}
           FILE: ${{ matrix.file }}
         run: |
           set -euo pipefail
-          cmake -S "$CMAKE_DIR" -B "build-native/$PLATFORM" -DCMAKE_BUILD_TYPE=Release
+          # shellcheck disable=SC2086
+          cmake -S "$CMAKE_DIR" -B "build-native/$PLATFORM" -DCMAKE_BUILD_TYPE=Release $CMAKE_ARGS
           cmake --build "build-native/$PLATFORM" --config Release --parallel
-          ctest --test-dir "build-native/$PLATFORM" -C Release --output-on-failure --no-tests=ignore
+          if [ -z "$CMAKE_ARGS" ]; then
+            ctest --test-dir "build-native/$PLATFORM" -C Release --output-on-failure --no-tests=ignore
+          else
+            echo "::notice::$PLATFORM is cross-compiled: its native tests did not run"
+          fi
           dest="natives/${PLATFORM%%-*}/${PLATFORM#*-}"
           mkdir -p "$dest"
           find "build-native/$PLATFORM" -name "$FILE" -exec cp {} "$dest/" \;
+          case "$PLATFORM" in
+            macos-aarch64) lipo "$dest/$FILE" -verify_arch arm64 ;;
+            macos-x86_64) lipo "$dest/$FILE" -verify_arch x86_64 ;;
+          esac
 
       - name: Collect
         env:

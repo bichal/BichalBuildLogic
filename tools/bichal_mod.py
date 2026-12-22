@@ -200,6 +200,7 @@ class Registered:
     path: Path | None  # local checkout, if any
     private: bool = False  # only readable with BICHAL_SYNC_TOKEN in bichal-build-logic's CI
     token: str = DEFAULT_TOKEN  # the secret that reads and pushes this mod (mods.toml `token`)
+    ignored: bool = False  # not part of "all" (mods.toml `ignored`)
 
 
 def registry(build_logic: Path = BUILD_LOGIC) -> list[Registered]:
@@ -215,5 +216,6 @@ def registry(build_logic: Path = BUILD_LOGIC) -> list[Registered]:
         token = entry.get("token", DEFAULT_TOKEN)
         if not re.fullmatch(r"[A-Z][A-Z0-9_]*_SYNC_TOKEN", token):
             raise BichalError(f"mods.toml [mods.{key}] token = {token!r}: expected a name like PANZER_SYNC_TOKEN")
-        mods.append(Registered(key.lower(), entry["repo"], path, bool(entry.get("private", False)), token))
+        mods.append(Registered(key.lower(), entry["repo"], path, bool(entry.get("private", False)), token,
+                               bool(entry.get("ignored", False))))
     return mods

@@ -191,6 +191,11 @@ class Ci(ModFixture):
         self.assertIn("natives/linux/aarch64/libdemo_native.so", linux["outputs"])
         win = next(e for e in matrix if e["key"] == "windows-x86_64")
         self.assertEqual((win["runner"], win["file"], win["prepare"]), ("windows-latest", "demo_native.dll", "native/fetch.sh"))
+        self.assertEqual(win["cmake_args"], "")
+        # Built on an Intel machine, for the other kind.
+        mac = next(e for e in matrix if e["key"] == "macos-aarch64")
+        self.assertEqual((mac["runner"], mac["file"]), ("macos-15-intel", "libdemo_native.dylib"))
+        self.assertIn("-DCMAKE_OSX_ARCHITECTURES=arm64", mac["cmake_args"])
         self.assertEqual(plan["java"], "21\n25")
         self.assertEqual(json.loads(plan["source-deps"]), [{"id": "celeris", "repo": "bichal/Celeris", "versions": "1.21.1,26.1"}])
         self.assertEqual(plan["has-natives"], "true")
@@ -317,6 +322,12 @@ class Selection(unittest.TestCase):
     def test_private_flag(self):
         self.assertTrue(next(m for m in bichal.select_mods("halo")).private)
         self.assertFalse(next(m for m in bichal.select_mods("velox")).private)
+
+    def test_an_ignored_mod_is_only_there_by_name(self):
+        ignored = [m.key for m in bichal.registry() if m.ignored]
+        self.assertIn("dice_and_delish", ignored)
+        self.assertFalse(set(ignored) & {m.key for m in bichal.select_mods("all")})
+        self.assertEqual([m.key for m in bichal.select_mods(ignored[0])], [ignored[0]])
 
     def test_exclude_removes_keys_from_all_or_from_a_selection(self):
         everything = [m.key for m in bichal.select_mods("all")]

@@ -80,8 +80,9 @@ def _keys(value: str) -> list[str]:
 
 def select_mods(select: str, exclude: str = "") -> list:
     """mods.toml entries for a --select value ("all" or empty, or comma-separated keys in
-    any case), minus the --exclude keys. Unknown keys are an error rather than an empty
-    selection, so a typo cannot silently test nothing or skip nothing."""
+    any case), minus the --exclude keys. "all" is every mod that is not `ignored`. Unknown
+    keys are an error rather than an empty selection, so a typo cannot silently test
+    nothing or skip nothing."""
     known = registry()
     all_keys = {m.key for m in known}
     keys = _keys(select)
@@ -89,7 +90,7 @@ def select_mods(select: str, exclude: str = "") -> list:
     unknown = [k for k in keys if k != "all" and k not in all_keys] + [k for k in excluded if k not in all_keys]
     if unknown:
         raise BichalError(f"unknown mod(s) {', '.join(unknown)}; mods.toml has {', '.join(sorted(all_keys))}")
-    chosen = known if not keys or keys == ["all"] else [m for m in known if m.key in keys]
+    chosen = [m for m in known if not m.ignored] if not keys or keys == ["all"] else [m for m in known if m.key in keys]
     return [m for m in chosen if m.key not in excluded]
 
 

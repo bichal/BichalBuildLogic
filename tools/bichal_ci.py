@@ -19,7 +19,12 @@ RUNNERS = {
     "windows-x86_64": "windows-latest",
     "windows-aarch64": "windows-11-arm",
     "macos-x86_64": "macos-15-intel",
-    "macos-aarch64": "macos-15",
+    "macos-aarch64": "macos-15-intel",
+}
+# Platforms built on a machine of another kind: what CMake has to be told. Their native tests cannot
+# run there. Apple Silicon's own runners (macos-15) can stay queued until GitHub cancels the job.
+CROSS_COMPILED = {
+    "macos-aarch64": "-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64",
 }
 OPERATING_SYSTEMS = ("windows", "linux", "macos")
 
@@ -43,7 +48,7 @@ def native_matrix(mod: Mod) -> list[dict]:
         if not spec.get("cmake_dir"):
             continue
         platforms = list(spec.get("platforms", []))
-        common = {"lib": lib, "prepare": spec.get("ci_prepare", ""), "cmake_dir": spec["cmake_dir"]}
+        common = {"lib": lib, "prepare": spec.get("ci_prepare", ""), "cmake_dir": spec["cmake_dir"], "cmake_args": ""}
         script = spec.get("ci_linux_script", "")
         if script:
             linux = [p for p in platforms if p.startswith("linux-")]
@@ -57,7 +62,7 @@ def native_matrix(mod: Mod) -> list[dict]:
                 raise BichalError(f"[natives.{lib}] {p}: no GitHub runner builds it; commit a prebuilt binary "
                                   f"under natives/ and drop cmake_dir, or remove the platform")
             os_name, arch = p.split("-", 1)
-            entries.append(dict(common, key=p, platform=p, runner=RUNNERS[p], script="",
+            entries.append(dict(common, key=p, platform=p, runner=RUNNERS[p], script="", cmake_args=CROSS_COMPILED.get(p, ""),
                                 file=native_file(lib, p), outputs=f"natives/{os_name}/{arch}/{native_file(lib, p)}"))
     return entries
 

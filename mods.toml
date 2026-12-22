@@ -8,6 +8,8 @@
 #   token:  the secret that reads and pushes this mod. Default BICHAL_SYNC_TOKEN;
 #           a repository owned by another account or organization needs its own
 #           token (for example PANZER_SYNC_TOKEN for PanzerDevOrg repositories).
+#   ignored: true leaves the mod out of "all", in `bichal ... --all` and in the Mods
+#           workflow; naming its key still works on it.
 
 [mods.celeris]
 repo = "bichal/Celeris"
@@ -26,6 +28,7 @@ private = true
 repo = "PanzerDevOrg/DiceAndDelish"
 folder = "DiceAndDelish"
 token = "PANZER_SYNC_TOKEN"
+ignored = true
 
 [mods.bplb]
 repo = "bichal/BetterPlayerLocatorBar"
