@@ -57,6 +57,14 @@ copyright = "Copyright (c) 2020-2021 Richard Geldreich, Jr."
 text = "third-party/bc7enc_rdo.txt"
 bundled_as = "sources compiled into the bundled native library"
 
+[components.icbc]
+name = "ICBC"
+url = "https://github.com/castano/icbc"
+license = "MIT"
+copyright = "Copyright (c) 2022 Ignacio Castano"
+text = "third-party/icbc.txt"
+bundled_as = "sources compiled into the bundled native library"
+
 [components.astcenc]
 name = "ASTC Encoder (astcenc)"
 url = "https://github.com/ARM-software/astc-encoder"
