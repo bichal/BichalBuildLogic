@@ -424,6 +424,28 @@ jobs:
           chmod +x ./gradlew
           ./gradlew publishAllPublicationsToGitHubPagesRepository -Pbichal.native.strict=${{ needs.plan.outputs.strict-natives }} $GRADLE_JDKS --no-watch-fs --stacktrace
 
+      # Gradle's index of versions has the new one only, and would replace the one there.
+      - name: Is there a Maven repository yet
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branches=$(gh api "repos/$GITHUB_REPOSITORY/branches" --paginate --jq '.[].name')
+          echo "exists=$(grep -qx gh-pages <<< "$branches" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Versions published before
+        if: steps.pages.outputs.exists == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: published
+          sparse-checkout: "*.pom"
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: List every version in the Maven index
+        run: |
+          mkdir -p ../published/maven
+          python3 ../bichal-build-logic/tools/bichal.py maven-index build/publish-repo --published ../published/maven
+
       - name: Publish static Maven repo to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:

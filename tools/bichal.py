@@ -13,6 +13,8 @@
   bichal release MOD [--push]      tag v<version> (changelog required); CI publishes the tag
   bichal wiki MOD [--to DIR]       write docs/wiki into a checkout of the mod's GitHub wiki
                                    (without --to: only check its links)
+  bichal maven-index DIR [--published DIR]
+                                   list every version in the index of a static Maven repository
   bichal secrets [--org ORG]       copy tokens from .env into GitHub Actions secrets (gh CLI);
                                    BICHAL_SYNC_TOKEN only goes to bichal-build-logic
   bichal publish ...               the release publisher (publishing/bichal_publish.py)
@@ -47,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "publishing"))
 
 import bichal_ci  # noqa: E402
+import bichal_maven  # noqa: E402
 import bichal_sync  # noqa: E402
 import bichal_vendor  # noqa: E402
 import bichal_wiki  # noqa: E402
@@ -321,6 +324,12 @@ def cmd_token(args) -> int:
     return 0 if result.ok else 1
 
 
+def cmd_maven_index(args) -> int:
+    written = bichal_maven.index(Path(args.repository), Path(args.published) if args.published else None)
+    print("\n".join(written) if written else "every index is complete")
+    return 0
+
+
 def cmd_versions(args) -> int:
     import bichal_versions as pv
     values = [v.strip() for item in args.values for v in item.split(",") if v.strip()]
@@ -458,6 +467,9 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("wiki", help="write docs/wiki into a checkout of the GitHub wiki")
     s.add_argument("mod", nargs="?", default=".")
     s.add_argument("--to", help="the checkout of <repository>.wiki.git")
+    s = sub.add_parser("maven-index", help="list every version in the index of a static Maven repository")
+    s.add_argument("repository", help="the directory with the group's first part in it")
+    s.add_argument("--published", help="a checkout of what it will be copied over, whose versions count too (POMs are enough)")
     s = sub.add_parser("secrets", help="push .env tokens to GitHub Actions secrets")
     s.add_argument("--org", help="set organization secrets instead of per-repository ones")
     s.add_argument("--dry-run", action="store_true")
@@ -499,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in ("sync", "check"):
             return cmd_sync(args, write=args.command == "sync")
         return {"mods": cmd_mods, "vendor": cmd_vendor, "new": cmd_new, "release": cmd_release, "wiki": cmd_wiki,
+                "maven-index": cmd_maven_index,
                 "secrets": cmd_secrets, "doctor": cmd_doctor, "token-check": cmd_token, "versions": cmd_versions, "compat": cmd_compat,
                 "ci": cmd_ci}[args.command](args)
     except BichalError as e:

@@ -1,4 +1,5 @@
 """Offline tests for the bichal tool (python3 -m unittest discover -s tools)."""
+import hashlib
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import bichal
 import bichal_ci
+import bichal_maven
 import bichal_sync
 import bichal_vendor
 import bichal_versions
@@ -343,6 +345,47 @@ class Wiki(ModFixture):
             self.assertEqual(bichal_wiki.write(self.root, wiki), (["Home.md"], ["Theirs.md"]))
             self.assertEqual((wiki / "Home.md").read_text(encoding="utf-8"), "new\n")
             self.assertTrue((wiki / "Theirs.md").is_file())
+
+
+class MavenIndex(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def publish(self, repository: str, artifact: str, version: str) -> Path:
+        directory = self.root / repository / "net/bichal/mods" / artifact / version
+        directory.mkdir(parents=True)
+        (directory / f"{artifact}-{version}.pom").write_text("<project/>")
+        return self.root / repository
+
+    def test_versions_published_before_stay_in_the_index(self):
+        for version in ("0.3.2", "0.3.1.1"):
+            published = self.publish("published", "demo-1.21.1", version)
+        new = self.publish("new", "demo-1.21.1", "0.10.0")
+        self.assertEqual(bichal_maven.index(new, published), ["net/bichal/mods/demo-1.21.1: 0.3.1.1, 0.3.2, 0.10.0"])
+        metadata = new / "net/bichal/mods/demo-1.21.1/maven-metadata.xml"
+        text = metadata.read_text()
+        self.assertEqual(bichal_maven.listed(metadata), ["0.3.1.1", "0.3.2", "0.10.0"])
+        self.assertIn("<latest>0.10.0</latest>", text)
+        self.assertIn("<groupId>net.bichal.mods</groupId>", text)
+        self.assertEqual(metadata.with_name(metadata.name + ".sha256").read_text(),
+                         hashlib.sha256(metadata.read_bytes()).hexdigest())
+        self.assertEqual(bichal_maven.index(new, published), [], "written twice")
+
+    def test_the_first_version_needs_no_repository(self):
+        new = self.publish("new", "demo", "1.0.0")
+        (self.root / "none").mkdir()
+        self.assertEqual(bichal_maven.index(new, self.root / "none"), ["net/bichal/mods/demo: 1.0.0"])
+
+    def test_nothing_to_index_is_an_error(self):
+        with self.assertRaises(BichalError):
+            bichal_maven.index(self.root)
+
+    def test_order(self):
+        expected = ["0.3.1.1", "0.3.2", "0.4.0-alpha", "0.4.0-beta.2", "0.4.0-beta.10", "0.4.0", "0.4.0.1", "0.10.0"]
+        self.assertEqual(sorted(reversed(expected), key=bichal_maven.order), expected)
 
 
 class Selection(unittest.TestCase):

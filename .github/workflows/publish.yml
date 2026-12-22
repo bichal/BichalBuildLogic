@@ -60,6 +60,28 @@ jobs:
       - name: Publish plugin markers + jar to build/publish-repo
         run: ./gradlew publish -PbichalBuildLogicVersion=${{ steps.version.outputs.value }}
 
+      # Gradle's index of versions has the new one only, and would replace the one there.
+      - name: Is there a Maven repository yet
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branches=$(gh api "repos/$GITHUB_REPOSITORY/branches" --paginate --jq '.[].name')
+          echo "exists=$(grep -qx gh-pages <<< "$branches" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Versions published before
+        if: steps.pages.outputs.exists == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: published
+          sparse-checkout: "*.pom"
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: List every version in the Maven index
+        run: |
+          mkdir -p published/maven
+          python3 tools/bichal.py maven-index build/publish-repo --published published/maven
+
       # gh-pages serves plain static files -- no server, no auth, no GitHub Packages
       # token required for consumers, just a URL.
       - name: Publish static Maven repo to GitHub Pages
