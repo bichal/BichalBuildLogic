@@ -13,6 +13,8 @@ name: Mods
 #                               they claim (game_versions), on real NeoForge servers
 #                      release  tag v<[mod] version> on each mod's main (needs
 #                               docs/changelogs/<version>.md); the tag's CI publishes
+#                               and its docs/wiki goes to the mod's GitHub wiki
+#                      wiki     only that last part
 #                      token    check BICHAL_SYNC_TOKEN against every mod: valid,
 #                               repositories visible, fetch and push allowed
 #
@@ -41,7 +43,7 @@ on:
       action:
         description: What to do
         type: choice
-        options: [check, sync, build, compat, release, token]
+        options: [check, sync, build, compat, release, wiki, token]
         default: check
       mods:
         description: Comma-separated keys from mods.toml, or "all"
@@ -77,7 +79,7 @@ jobs:
           EXCLUDE: ${{ inputs.exclude }}
         run: |
           action="$ACTION"
-          if [ "$HAS_TOKEN" != "true" ] && { [ "$action" = sync ] || [ "$action" = release ]; }; then
+          if [ "$HAS_TOKEN" != "true" ] && { [ "$action" = sync ] || [ "$action" = release ] || [ "$action" = wiki ]; }; then
             echo "::warning::BICHAL_SYNC_TOKEN is not set: '$action' needs it to push to the mod repositories; running 'check' instead."
             action=check
           fi
@@ -95,7 +97,7 @@ jobs:
       # instead of every mod job failing to check out.
       - name: Check BICHAL_SYNC_TOKEN
         if: >-
-          steps.mods.outputs.action == 'sync' || steps.mods.outputs.action == 'release' ||
+          steps.mods.outputs.action == 'sync' || steps.mods.outputs.action == 'release' || steps.mods.outputs.action == 'wiki' ||
           ((steps.mods.outputs.action == 'build' || steps.mods.outputs.action == 'compat') && env.HAS_TOKEN == 'true')
         env:
           BICHAL_SYNC_TOKEN: ${{ secrets.BICHAL_SYNC_TOKEN }}
@@ -246,3 +248,47 @@ jobs:
           git -C mod config user.name "$NAME"
           git -C mod config user.email "$EMAIL"
           python3 bichal-build-logic/tools/bichal.py release mod --push
+
+  # GitHub gives a wiki its repository when its first page is made by hand; until then there is nothing to push to.
+  wiki:
+    needs: [plan, release]
+    if: >-
+      !cancelled() && needs.plan.outputs.mods != '[]' && (needs.plan.outputs.action == 'wiki' ||
+      needs.plan.outputs.action == 'release' && needs.release.result == 'success')
+    name: wiki ${{ matrix.mod.key }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mod: ${{ fromJSON(needs.plan.outputs.mods) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: bichal-build-logic
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ matrix.mod.repo }}
+          token: ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN }}
+          path: mod
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: hashFiles('mod/docs/wiki/*.md') != ''
+        with:
+          repository: ${{ matrix.mod.repo }}.wiki
+          token: ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN }}
+          path: wiki
+      - name: Publish docs/wiki
+        if: hashFiles('mod/docs/wiki/*.md') != ''
+        env:
+          NAME: ${{ vars.BICHAL_GIT_NAME || 'bichal' }}
+          EMAIL: ${{ vars.BICHAL_GIT_EMAIL || '116367817+bichal@users.noreply.github.com' }}
+        run: |
+          python3 bichal-build-logic/tools/bichal.py wiki mod --to wiki
+          cd wiki
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki is up to date."
+            exit 0
+          fi
+          git -c user.name="$NAME" -c user.email="$EMAIL" commit -q -m "Update the wiki"
+          git push

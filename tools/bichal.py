@@ -11,6 +11,8 @@
   bichal vendor [MOD...] [NAME]    fetch the third-party sources a mod's [vendor.*] pins (CI does it before building natives)
   bichal new DIR --id ID           scaffold a new mod next to bichal-build-logic, then sync it
   bichal release MOD [--push]      tag v<version> (changelog required); CI publishes the tag
+  bichal wiki MOD [--to DIR]       write docs/wiki into a checkout of the mod's GitHub wiki
+                                   (without --to: only check its links)
   bichal secrets [--org ORG]       copy tokens from .env into GitHub Actions secrets (gh CLI);
                                    BICHAL_SYNC_TOKEN only goes to bichal-build-logic
   bichal publish ...               the release publisher (publishing/bichal_publish.py)
@@ -47,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "publishing"))
 import bichal_ci  # noqa: E402
 import bichal_sync  # noqa: E402
 import bichal_vendor  # noqa: E402
+import bichal_wiki  # noqa: E402
 from bichal_mod import BUILD_LOGIC, DEFAULT_TOKEN, MOD_TOML, BichalError, load_dotenv, load_mod, registry  # noqa: E402
 
 SECRETS = ("MODRINTH_TOKEN", "CURSEFORGE_TOKEN", "BICHAL_SYNC_TOKEN", "PANZER_SYNC_TOKEN")
@@ -217,6 +220,18 @@ def cmd_release(args) -> int:
         git(root, "tag", "-a", tag, "-m", f"{mod.name} {mod.version}")
         git(root, "push", "origin", tag)
         print(f"{mod.name}: pushed {tag} at {head}; the mod's CI now builds and publishes it.")
+    return 0
+
+
+def cmd_wiki(args) -> int:
+    root = resolve_mods([args.mod], False)[0]
+    if not args.to:
+        print(f"{load_mod(root).name}: {len(bichal_wiki.pages(root))} wiki page(s), every link leads somewhere")
+        return 0
+    changed, extra = bichal_wiki.write(root, Path(args.to))
+    print(f"{load_mod(root).name}: {len(changed)} wiki page(s) changed" + (f" ({', '.join(changed)})" if changed else ""))
+    if extra:
+        print(f"note: only in the wiki, left as they are: {', '.join(extra)}")
     return 0
 
 
@@ -440,6 +455,9 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("release", help="tag a release")
     s.add_argument("mods", nargs="*")
     s.add_argument("--push", action="store_true")
+    s = sub.add_parser("wiki", help="write docs/wiki into a checkout of the GitHub wiki")
+    s.add_argument("mod", nargs="?", default=".")
+    s.add_argument("--to", help="the checkout of <repository>.wiki.git")
     s = sub.add_parser("secrets", help="push .env tokens to GitHub Actions secrets")
     s.add_argument("--org", help="set organization secrets instead of per-repository ones")
     s.add_argument("--dry-run", action="store_true")
@@ -480,8 +498,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command in ("sync", "check"):
             return cmd_sync(args, write=args.command == "sync")
-        return {"mods": cmd_mods, "vendor": cmd_vendor, "new": cmd_new, "release": cmd_release, "secrets": cmd_secrets,
-                "doctor": cmd_doctor, "token-check": cmd_token, "versions": cmd_versions, "compat": cmd_compat,
+        return {"mods": cmd_mods, "vendor": cmd_vendor, "new": cmd_new, "release": cmd_release, "wiki": cmd_wiki,
+                "secrets": cmd_secrets, "doctor": cmd_doctor, "token-check": cmd_token, "versions": cmd_versions, "compat": cmd_compat,
                 "ci": cmd_ci}[args.command](args)
     except BichalError as e:
         # 2, not 1: `check` uses 1 for "files differ", and CI tells them apart.

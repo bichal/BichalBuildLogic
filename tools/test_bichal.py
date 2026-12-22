@@ -13,6 +13,7 @@ import bichal_ci
 import bichal_sync
 import bichal_vendor
 import bichal_versions
+import bichal_wiki
 from bichal_legal import Legal
 from bichal_mod import BUILD_LOGIC, BichalError, load_mod, merge_tables, parse_dotenv
 
@@ -307,6 +308,41 @@ class Ci(ModFixture):
         libs = self.write_jars(["natives/linux-x86_64/libzstd.so.1"])
         errors, _ = bichal_ci.verify_jars(self.mod, libs, strict=True)
         self.assertTrue(any("windows-x86_64/zstd.dll" in e for e in errors))
+
+
+class Wiki(ModFixture):
+
+    def page(self, name: str, text: str) -> None:
+        folder = self.root / "docs" / "wiki"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8")
+
+    def test_links_between_pages_lose_their_extension(self):
+        self.page("Home.md", "[a](Settings.md), [b](./Settings.md#the-screen), [c](Settings), [d](#here), "
+                             "[e](https://example.com/x.md), ![i](https://example.com/i.png), `[f](Nope.md)`\n"
+                             "```\n[g](Nope.md)\n```\n")
+        self.page("Settings.md", "[Home](Home.md)\n")
+        self.assertEqual(bichal_wiki.pages(self.root), {
+            "Home.md": "[a](Settings), [b](Settings#the-screen), [c](Settings), [d](#here), "
+                       "[e](https://example.com/x.md), ![i](https://example.com/i.png), `[f](Nope.md)`\n"
+                       "```\n[g](Nope.md)\n```\n",
+            "Settings.md": "[Home](Home)\n"})
+
+    def test_a_link_to_no_page_is_an_error(self):
+        self.page("Home.md", "[docs](../README.md)\n")
+        with self.assertRaisesRegex(BichalError, "Home.md: ../README.md"):
+            bichal_wiki.pages(self.root)
+
+    def test_only_what_changed_is_written_and_nothing_is_removed(self):
+        self.page("Home.md", "new\n")
+        self.page("Same.md", "same\n")
+        with tempfile.TemporaryDirectory() as folder:
+            wiki = Path(folder)
+            for name, text in (("Home.md", "old\n"), ("Same.md", "same\n"), ("Theirs.md", "by hand\n")):
+                (wiki / name).write_text(text, encoding="utf-8")
+            self.assertEqual(bichal_wiki.write(self.root, wiki), (["Home.md"], ["Theirs.md"]))
+            self.assertEqual((wiki / "Home.md").read_text(encoding="utf-8"), "new\n")
+            self.assertTrue((wiki / "Theirs.md").is_file())
 
 
 class Selection(unittest.TestCase):

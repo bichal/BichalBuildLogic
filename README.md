@@ -64,6 +64,7 @@ from anywhere: `./bichal` on Linux/macOS, `bichal` (bichal.cmd) on Windows.
 | `bichal check [MOD...] [--all]` | the same as a report; exits 1 if anything differs |
 | `bichal new ../Shiny --id shiny` | scaffolds a new mod (TOML, build script, main class, README, changelog) and syncs it |
 | `bichal release celeris --push` | checks the changelog, a clean tree and the shared files, then pushes `v<version>`; the tag's CI publishes |
+| `bichal wiki celeris --to DIR` | writes the mod's `docs/wiki` into a checkout of its GitHub wiki (without `--to`, only checks the links). The Mods workflow does it on *action: release*, or alone with *action: wiki* |
 | `bichal secrets [--org bichal]` | copies `MODRINTH_TOKEN`, `CURSEFORGE_TOKEN`, `BICHAL_SYNC_TOKEN`, `PANZER_SYNC_TOKEN` from `.env` into GitHub Actions secrets (needs `gh`); the sync tokens go to this repository only |
 | `bichal publish ...` | the release publisher, see [`publishing/README.md`](publishing/README.md) |
 | `bichal doctor` | checks Python, git/gh/java, tokens and mod checkouts |
