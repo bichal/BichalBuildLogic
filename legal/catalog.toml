@@ -41,6 +41,14 @@ copyright = "Copyright (c) Meta Platforms, Inc. and affiliates."
 text = "third-party/zstd.txt"
 bundled_as = "native libraries (natives/<os>-<arch>/libzstd, zstd.dll) built by CI from the official 1.5.7 release source (zstd-1.5.7.tar.gz, SHA-256 eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3)"
 
+[components.libdeflate]
+name = "libdeflate"
+url = "https://github.com/ebiggers/libdeflate"
+license = "MIT"
+copyright = "Copyright 2016 Eric Biggers, Copyright 2024 Google LLC"
+text = "third-party/libdeflate.txt"
+bundled_as = "part of the native libraries (natives/<os>-<arch>/libzstd, zstd.dll), built by CI from the official 1.25 release source (libdeflate-1.25.tar.gz, SHA-256 fed5cd22f00f30cc4c2e5329f94e2b8a901df9fa45ee255cb70e2b0b42344477)"
+
 [components.bc7enc_rdo]
 name = "bc7enc_rdo"
 url = "https://github.com/richgel999/bc7enc_rdo"
