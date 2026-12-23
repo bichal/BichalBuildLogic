@@ -15,9 +15,9 @@ plugins {
     java
 }
 
-val stonecutter = extensions.getByType(StonecutterBuildExtension::class.java)
-val unobfuscated = stonecutter.current.parsed >= "26.1"
-apply(plugin = if (unobfuscated) "net.fabricmc.fabric-loom" else "net.fabricmc.fabric-loom-remap")
+val minecraft = extensions.getByType(StonecutterBuildExtension::class.java).current.version
+val obfuscated = ModBuildProperties.isObfuscated(minecraft)
+apply(plugin = if (obfuscated) "net.fabricmc.fabric-loom-remap" else "net.fabricmc.fabric-loom")
 apply(plugin = "bichal.mod-common")
 
 val modProps: ModBuildProperties = extensions.getByType(BichalModExtension::class.java).props
@@ -25,11 +25,11 @@ val loom = extensions.getByType(LoomGradleExtensionAPI::class.java)
 
 // 1.21.x: dependencies Loom must remap go through mod* configurations; 26.x
 // has nothing to remap.
-val modConfiguration = if (unobfuscated) "implementation" else "modImplementation"
+val modConfiguration = if (obfuscated) "modImplementation" else "implementation"
 
 dependencies {
     add("minecraft", "com.mojang:minecraft:${modProps.mcVersion}")
-    if (!unobfuscated) {
+    if (obfuscated) {
         add("mappings", loom.officialMojangMappings())
     }
     add(modConfiguration, "net.fabricmc:fabric-loader:${modProps.fabricLoaderVersion}")

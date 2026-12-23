@@ -1,5 +1,3 @@
-@file:Suppress("unused")
-
 package net.bichal.gradle
 
 import java.io.File
@@ -27,7 +25,8 @@ object BichalDiagnostics {
         "neo_version", "neo_version_range",
     )
 
-    private val VERSION_RANGE_PATTERN = Regex("""^[\[(][^,]*,[^,]*[])]$""")
+    /** `[21.1,21.2)`, open at either end, or the one version `[21.1]`. */
+    private val VERSION_RANGE_PATTERN = Regex("""[\[(][^,]*,[^,]*[])]|\[[^,]+]""")
 
     /**
      * `[stonecutter] fabric_only = [...]`: Minecraft versions NeoForge never released. They get
@@ -64,10 +63,6 @@ object BichalDiagnostics {
         }
 
         val tables = TomlBlockReader.parse(mergedToml)
-        @Suppress("UnusedVariable")
-        val flatKeys = tables.associate { table ->
-            table.path.joinToString(".") to table.entries
-        }
 
         val modTable = tables.firstOrNull { it.path == listOf("mod") }?.entries.orEmpty()
         for (key in REQUIRED_TOP_LEVEL_KEYS) {
@@ -99,42 +94,17 @@ object BichalDiagnostics {
                 }
                 if (field.endsWith("_range") && !VERSION_RANGE_PATTERN.matches(value)) {
                     errors += "[\"$version\"].$field = \"$value\" is not shaped like a Maven range " +
-                            "(e.g. \"[21.1,21.2)\")."
+                            "(e.g. \"[21.1,21.2)\" or \"[21.1]\")."
                 }
             }
         }
 
-        val overrideTables = tables.filter { it.path.size == 3 && it.path[0] == "overrides" }
-        @Suppress("DestructuringDeclaration")
-        for (table in overrideTables) {
-            val (_, targetModId, version) = table.path
-            if (TomlBlockReader.find(tables, version) == null) {
-                warnings += "[overrides.$targetModId.\"$version\"] references version \"$version\" " +
-                        "with no base block [\"$version\"] -- this override will never apply."
-            }
-        }
-
-        val jvmModuleTables = tables.filter {
-            it.path.size == 3 && it.path[0] == "jvm" && it.path[1] == "modules"
-        }
-        @Suppress("DestructuringDeclaration")
-        for (table in jvmModuleTables) {
+        for (table in tables.filter { it.path.size == 3 && it.path[0] == "jvm" && it.path[1] == "modules" }) {
             val moduleName = table.path[2]
             val srcDir = modRoot.resolve("src/$moduleName/java")
             if (!srcDir.exists()) {
                 warnings += "[jvm.modules.$moduleName] is declared but 'src/$moduleName/java' does not exist " +
                         "-- this module will be skipped in the build."
-            }
-        }
-
-        val toolTables = tables.filter { it.path.size == 2 && it.path[0] == "tools" }
-        @Suppress("DestructuringDeclaration")
-        for (table in toolTables) {
-            val toolName = table.path[1]
-            val disabled = table.entries["enabled"] == "false"
-            if (!disabled && table.entries["version"].isNullOrBlank()) {
-                warnings += "[tools.$toolName] does not declare 'version' -- it will resolve to null " +
-                        "and fail if any task requires it."
             }
         }
 

@@ -1,5 +1,3 @@
-@file:Suppress("unused")
-
 package net.bichal.gradle
 
 import java.util.Locale
@@ -14,12 +12,16 @@ import java.util.Locale
  * headers = "native/include"      # optional: published as the `native-headers` artifact
  * platforms = ["linux-x86_64", "linux-aarch64", "windows-x86_64", "macos-x86_64", "macos-aarch64"]
  * required = false                # optional (default true): the mod runs without it
+ * jni_classes = "Jni*Kernel"      # optional: the classes (a file-name glob) whose native methods it implements
+ * glibc = "2.17"                  # optional: CI refuses a Linux build that needs a newer one
  * jar_name_linux = "libfoo.so.1"  # optional: file name inside the jar, per OS
  * ```
  *
  * Binaries live in the mod at `natives/<os>/<arch>/<file>` (committed, or
  * produced by `buildNative<Name>` for the host); `collectNatives`
- * ([ModPackaging.natives]) stages them into the jar as `natives/<os>-<arch>/<file>`.
+ * ([NativeTasks]) stages them into the jar as `natives/<os>-<arch>/<file>`,
+ * and `verifyJniSymbols<Name>` ([VerifyJniSymbolsTask]) compares what they export with the
+ * Java sources.
  * CI (mod-ci.yml) builds every CMake-backed platform on its own runner.
  */
 data class NativeLibrarySpec(
@@ -28,6 +30,7 @@ data class NativeLibrarySpec(
     val headersDir: String?,
     val platforms: List<NativePlatform>,
     val required: Boolean = true,
+    val jniClasses: String? = null,
     val jarNames: Map<String, String> = emptyMap(),
 ) {
     /** Name inside the jar when it differs from [fileName] (`jar_name_<os>`). */
@@ -65,6 +68,7 @@ data class NativeLibrarySpec(
                         headersDir = table.entries["headers"]?.takeIf { it.isNotBlank() },
                         platforms = platforms.map(NativePlatform::parse),
                         required = table.entries["required"]?.toBoolean() ?: true,
+                        jniClasses = table.entries["jni_classes"]?.takeIf { it.isNotBlank() },
                         jarNames = listOf("windows", "linux", "macos")
                             .mapNotNull { os -> table.entries["jar_name_$os"]?.let { os to it } }
                             .toMap(),

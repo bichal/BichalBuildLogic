@@ -21,8 +21,6 @@ import java.io.File
  */
 object TomlMerge {
 
-    private val TABLE_HEADER = Regex("""^\[(.+)]\s*$""")
-
     fun merge(common: List<String>, mod: List<String>): String {
         val commonBlocks = splitBlocks(common)
         val modBlocks = splitBlocks(mod)
@@ -32,13 +30,13 @@ object TomlMerge {
         }
         val merged = StringBuilder()
         for (key in keys) {
-            val mod = modBlocks[key]
-            val common = commonBlocks[key]
+            val commonBlock = commonBlocks[key]
+            val modBlock = modBlocks[key]
             val chosen = when {
-                mod != null && common != null && VERSION_HEADER.matches(key) -> mergeKeys(common, mod)
-                else -> mod ?: common ?: continue
+                modBlock != null && commonBlock != null && VERSION_HEADER.matches(key) -> mergeKeys(commonBlock, modBlock)
+                else -> modBlock ?: commonBlock ?: continue
             }
-            merged.append(chosen.joinToString("\n")).append("\n")
+            chosen.forEach { statement -> statement.lines.forEach { merged.append(it).append('\n') } }
         }
         return merged.toString().trimEnd() + "\n"
     }
@@ -55,41 +53,41 @@ object TomlMerge {
     }
 
     private val VERSION_HEADER = Regex(""""?\d+(\.\d+)+(-[\w.]+)?"?""")
-    private val KEY = Regex("""^\s*([A-Za-z0-9_.-]+)\s*=""")
 
-    /** Common block with the mod's keys replacing or added to it (comments travel with their key). */
-    private fun mergeKeys(common: List<String>, mod: List<String>): List<String> {
-        val result = common.toMutableList()
-        while (result.isNotEmpty() && result.last().isBlank()) result.removeAt(result.size - 1)
-        val pending = mutableListOf<String>()
-        for (line in mod.drop(1)) {
-            val key = KEY.find(line)?.groupValues?.get(1)
-            if (key == null) {
-                if (line.isNotBlank()) pending += line
+    /** The common block with the mod's keys replacing or added to it (comments travel with their key). */
+    private fun mergeKeys(common: List<TomlStatement>, mod: List<TomlStatement>): List<TomlStatement> {
+        val result = common.dropLastWhile { it.isBlank() }.toMutableList()
+        val comments = mutableListOf<TomlStatement>()
+        for (statement in mod.drop(1)) {
+            if (statement.key == null) {
+                if (!statement.isBlank()) comments += statement
                 continue
             }
-            val index = result.indexOfFirst { KEY.find(it)?.groupValues?.get(1) == key }
+            val index = result.indexOfFirst { it.key == statement.key }
             if (index >= 0) {
-                result[index] = line
-                result.addAll(index, pending.filterNot { it in result })
+                result[index] = statement
+                result.addAll(index, comments.filterNot { it in result })
             } else {
-                result += pending
-                result += line
+                result += comments
+                result += statement
             }
-            pending.clear()
+            comments.clear()
         }
-        return result + ""
+        return result + BLANK
     }
 
-    private fun splitBlocks(lines: List<String>): LinkedHashMap<String, MutableList<String>> {
-        val blocks = LinkedHashMap<String, MutableList<String>>()
+    private fun splitBlocks(lines: List<String>): Map<String, List<TomlStatement>> {
+        val blocks = LinkedHashMap<String, MutableList<TomlStatement>>()
         var current = ""
-        blocks[current] = mutableListOf()
-        for (line in lines) {
-            TABLE_HEADER.find(line.trim())?.let { current = it.groupValues[1].trim() }
-            blocks.getOrPut(current) { mutableListOf() }.add(line)
+        for (statement in TomlStatement.parse(lines)) {
+            statement.table?.let { current = it }
+            blocks.getOrPut(current) { mutableListOf() } += statement
         }
         if (blocks[""]?.all { it.isBlank() } == true) blocks.remove("")
         return blocks
     }
+
+    private val BLANK = TomlStatement(listOf(""), "")
+
+    private fun TomlStatement.isBlank(): Boolean = lines.all { it.isBlank() }
 }

@@ -1,5 +1,3 @@
-@file:Suppress("unused")
-
 package net.bichal.gradle
 
 import java.io.File
@@ -9,20 +7,19 @@ import java.io.IOException
  * Reads `[table]` blocks from the already-merged TOML, without touching the
  * Stonecutter extension. Exists because [BichalDiagnostics] runs from
  * `settings.gradle.kts`, before `StonecutterBuildExtension` is available as a
- * project extension, and because resolving `[overrides.<mod_id>."<version>"]`
- * needs to inspect tables that Stonecutter doesn't expose directly (they're our
- * own data, not Stonecutter's).
+ * project extension, and because tables like `[natives.<name>]` or
+ * `[depends_on.<id>]` have to be listed, which Stonecutter's reader does not do.
  *
- * Supports only what this build-logic needs: single-line string/bool/number
- * values inside `[a.b.c]` or `[a.b."c.d"]` tables with quoted segments. Not a
- * general-purpose TOML parser.
+ * Supports what this build-logic needs: string, bool, number and array values inside
+ * `[a.b.c]` or `[a.b."c.d"]` tables with quoted segments, comments and arrays over
+ * several lines included (see [TomlStatement]). Not a general-purpose TOML parser.
  */
 object TomlBlockReader {
 
     data class Table(val path: List<String>, val entries: Map<String, String>)
 
-    private val TABLE_HEADER = Regex("""^\[([^]]+)]\s*$""")
-    private val KEY_VALUE = Regex("""^([A-Za-z0-9_.-]+)\s*=\s*(.+)$""")
+    /** The items of an array: quoted strings, or bare values. */
+    private val ITEM = Regex(""""((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s,\[\]]+)""")
 
     /**
      * Last parse per file, keyed by its text: the build reads the merged TOML from
@@ -42,30 +39,23 @@ object TomlBlockReader {
 
     private fun parseLines(lines: List<String>): List<Table> {
         val tables = mutableListOf<Table>()
-        var currentPath: List<String>? = null
-        var currentEntries = mutableMapOf<String, String>()
+        var path: List<String>? = null
+        var entries = mutableMapOf<String, String>()
 
         fun flush() {
-            currentPath?.let { tables += Table(it, currentEntries.toMap()) }
+            path?.let { tables += Table(it, entries) }
         }
 
-        for (rawLine in lines) {
-            val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#")) continue
-
-            val header = TABLE_HEADER.find(line)
-            if (header != null) {
+        for (statement in TomlStatement.parse(lines)) {
+            if (statement.table != null) {
                 flush()
-                currentPath = splitPath(header.groupValues[1])
-                currentEntries = mutableMapOf()
-                continue
+                path = splitPath(statement.table)
+                entries = mutableMapOf()
+            } else if (statement.key != null && statement.value != null) {
+                entries[statement.key] = unquote(statement.value)
             }
-
-            val kv = KEY_VALUE.find(line) ?: continue
-            currentEntries[kv.groupValues[1]] = unquote(kv.groupValues[2].trim())
         }
         flush()
-
         return tables
     }
 
@@ -143,10 +133,9 @@ object TomlBlockReader {
     }
 
     /** A raw `["a", "b"]` value as its strings (empty when absent or blank). */
-    fun parseList(raw: String?): List<String> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return raw.trim().removePrefix("[").removeSuffix("]").split(',')
-            .map { it.trim().removeSurrounding("\"").removeSurrounding("'") }
+    fun parseList(raw: String?): List<String> =
+        ITEM.findAll(raw.orEmpty())
+            .map { item -> item.groups.drop(1).firstNotNullOf { it?.value } }
             .filter { it.isNotEmpty() }
-    }
+            .toList()
 }

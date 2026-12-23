@@ -53,8 +53,6 @@ object JvmModulePreprocessor {
     private val ELSE_LONG = Regex("""^\s*//\?}\s*else\s*\{\s*""")
     private val ELSE_SHORT = Regex("""^\s*//\?}\s*else\s*""")
     private val END_LINE = Regex("""^\s*//\?}\s*""")
-    private val BLOCK_COMMENT_OPEN = Regex("""^\s*/\*.*""")
-    private val BLOCK_COMMENT_CLOSE = Regex(""".*\*/\s*""")
     // A line consisting of nothing but a "//" line-comment prefix (used to
     // mark every line of an inactive branch individually, Stonecutter-style).
     private val SLASH_SLASH_PREFIX = Regex("""^(\s*)//(.*)$""")
@@ -138,46 +136,13 @@ object JvmModulePreprocessor {
     /**
      * Un-comments a selected branch, auto-detecting which of the two
      * supported inert-comment styles it used:
-     *   - a block comment -- same line or spanning several, or
+     *   - one block comment and nothing else, on one line or several, or
      *   - every line individually prefixed with `//`.
-     * A branch already containing live (uncommented) code -- e.g. the
-     * "true" branch is often written live, only the "false" branch
-     * commented -- is returned unchanged.
+     * A branch with live (uncommented) code -- the active branch is often
+     * written live -- is returned unchanged, whatever comments it has.
      */
     private fun unwrapBranch(branch: List<String>): List<String> {
-        if (branch.isEmpty()) return branch
-
-        // Single-line block comment: "/* code */" all on one line.
-        if (branch.size == 1) {
-            val l = branch[0]
-            val openIdx = l.indexOf("/*")
-            val closeIdx = l.lastIndexOf("*/")
-            if (openIdx in 0..<closeIdx) {
-                val before = l.substring(0, openIdx)
-                val inner = l.substring(openIdx + 2, closeIdx).trim()
-                val after = l.substring(closeIdx + 2)
-                return listOf(before + inner + after)
-            }
-        }
-
-        // Multi-line block comment: first line opens with "/*", last line
-        // closes with "*/" (each may carry code alongside the marker on
-        // the same line, e.g. "/*" alone, or "code */").
-        val firstIsOpen = BLOCK_COMMENT_OPEN.matches(branch.first())
-        val lastIsClose = BLOCK_COMMENT_CLOSE.matches(branch.last())
-        if (firstIsOpen && lastIsClose && branch.size >= 2) {
-            val firstStripped = branch.first().replaceFirst("/*", "")
-            val lastStripped = branch.last().let {
-                val idx = it.lastIndexOf("*/")
-                it.substring(0, idx) + it.substring(idx + 2)
-            }
-            val middle = branch.subList(1, branch.size - 1)
-            val result = mutableListOf<String>()
-            if (firstStripped.isNotBlank()) result.add(firstStripped)
-            result.addAll(middle)
-            if (lastStripped.isNotBlank()) result.add(lastStripped)
-            return result
-        }
+        unwrapBlockComment(branch)?.let { return it }
 
         // Every non-blank line individually "//"-prefixed -> strip one
         // leading "//" from each (preserving any indentation before it).
@@ -194,6 +159,21 @@ object JvmModulePreprocessor {
         }
 
         return branch
+    }
+
+    /** The content of [branch] when all of it is one block comment (a Javadoc comment is not commented-out code). */
+    private fun unwrapBlockComment(branch: List<String>): List<String>? {
+        val text = branch.joinToString("\n")
+        val open = text.indexOfFirst { !it.isWhitespace() }
+        if (open < 0 || !text.startsWith("/*", open) || text.startsWith("/**", open)) return null
+        val close = text.indexOf("*/", open + 2)
+        if (close < 0 || text.substring(close + 2).isNotBlank()) return null
+        val indent = text.substring(0, open)
+        val content = text.substring(open + 2, close)
+        if (branch.size == 1) return listOf(indent + content.trim())
+        return (indent + content).lines()
+            .dropWhile { it.isBlank() }
+            .dropLastWhile { it.isBlank() }
     }
 
     /**

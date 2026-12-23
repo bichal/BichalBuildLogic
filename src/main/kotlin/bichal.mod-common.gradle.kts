@@ -1,12 +1,8 @@
-@file:Suppress("DestructuringDeclaration")
-
-import net.bichal.gradle.CMakeBuildTask
+import net.bichal.gradle.BichalModExtension
 import net.bichal.gradle.JvmModulePreprocessor
 import net.bichal.gradle.ModBuildProperties
 import net.bichal.gradle.ModPackaging
-import net.bichal.gradle.NativePlatform
-import net.bichal.gradle.OptimizeTexturesTask
-import net.bichal.gradle.BichalModExtension
+import net.bichal.gradle.NativeTasks
 import net.bichal.gradle.PlatformJars
 import net.bichal.gradle.PreprocessJvmModuleTask
 import net.bichal.gradle.TomlBlockReader
@@ -15,7 +11,7 @@ import dev.kikugie.stonecutter.build.StonecutterBuildExtension
 
 // Everything a mod build shares whatever its loader: the mod properties
 // (bichalMod extension), Java toolchain, [jvm.modules.*] source sets, tests,
-// packaging (ModPackaging, PlatformJars), textures and [natives.*] builds.
+// packaging (ModPackaging, PlatformJars) and [natives.*] (NativeTasks).
 // Applied by bichal.neoforge-mod and bichal.fabric-mod after their loader's
 // Gradle plugin, which provides the `java` plugin and Minecraft.
 
@@ -30,13 +26,7 @@ val modProps = if (hasStonecutterExtension) {
     ModBuildProperties.from(project)
 } else {
     val tomlFile = rootProject.file("stonecutter.properties.toml")
-    val activeVersion = tomlFile.readLines()
-        .map { it.trim() }
-        .firstOrNull { it.startsWith("vcs_version") }
-        ?.substringAfter("=")
-        ?.trim()
-        ?.removeSurrounding("\"")
-        ?.removeSurrounding("'")
+    val activeVersion = TomlBlockReader.find(TomlBlockReader.parse(tomlFile), "stonecutter")?.entries?.get("vcs_version")
         ?: error("Could not read 'vcs_version' from '${tomlFile.path}' to resolve :example's active sibling node.")
 
     project.evaluationDependsOn(":$activeVersion")
@@ -69,7 +59,6 @@ java {
 }
 
 val mainSourceSet = sourceSets.main.get()
-val moduleSourceSets = mutableMapOf<String, SourceSet>()
 
 for ((name, module) in modProps.jvmModules) {
     val javaMajor = modProps.requiredJava.majorVersion
@@ -125,77 +114,42 @@ for ((name, module) in modProps.jvmModules) {
     }
 
     val moduleSourceSet = sourceSets.create(name) {
-        java.setSrcDirs(listOf(generatedDir))
-        val resourcesDir = project.file("src/$name/resources")
-        if (resourcesDir.exists()) {
-            resources.setSrcDirs(listOf(resourcesDir))
-        }
+        java.setSrcDirs(listOf(preprocessTask.flatMap { it.outputDir }))
+        resources.setSrcDirs(listOf(rootDir.resolve("src/$name/resources")))
     }
-    tasks.named(moduleSourceSet.compileJavaTaskName) {
-        dependsOn(preprocessTask)
-    }
-
-    moduleSourceSets[name] = moduleSourceSet
-
-    val implementationConfig = "${name}Implementation"
-    val compileOnlyConfig = "${name}CompileOnly"
-    val runtimeOnlyConfig = "${name}RuntimeOnly"
-    val compileClasspathConfig = "${name}CompileClasspath"
-    val runtimeClasspathConfig = "${name}RuntimeClasspath"
 
     configurations {
-        named(implementationConfig) {
+        named(moduleSourceSet.implementationConfigurationName) {
             extendsFrom(configurations["implementation"], configurations["compileOnly"])
         }
-        named(runtimeOnlyConfig) {
+        named(moduleSourceSet.runtimeOnlyConfigurationName) {
             extendsFrom(configurations["runtimeOnly"])
         }
-        named(compileClasspathConfig) {
+        named(moduleSourceSet.compileClasspathConfigurationName) {
             extendsFrom(configurations["compileClasspath"])
         }
-        named(runtimeClasspathConfig) {
+        named(moduleSourceSet.runtimeClasspathConfigurationName) {
             extendsFrom(configurations["runtimeClasspath"])
         }
     }
 
-    dependencies {
-        add(compileOnlyConfig, mainSourceSet.output)
-    }
-
-    tasks.named<JavaCompile>(module.compileTaskName) {
-        dependsOn("compileJava")
-        options.compilerArgs.addAll(
-            buildList {
-                addAll(module.javaCompilerArgs())
-                if (module.enablePreview) add("-Xlint:-preview")
-            }
-        )
+    tasks.named<JavaCompile>(moduleSourceSet.compileJavaTaskName) {
+        options.compilerArgs.addAll(module.javaCompilerArgs())
+        if (module.enablePreview) options.compilerArgs.add("-Xlint:-preview")
     }
 
     dependencies {
+        add(moduleSourceSet.compileOnlyConfigurationName, mainSourceSet.output)
         testImplementation(moduleSourceSet.output)
-        testRuntimeOnly(moduleSourceSet.output)
     }
 
-    tasks.named<Jar>("jar") {
-        from(moduleSourceSet.output)
-    }
+    tasks.named<Jar>("jar") { from(moduleSourceSet.output) }
+    tasks.named<Jar>("sourcesJar") { from(moduleSourceSet.allSource) }
 }
 
-tasks.named("compileTestJava", JavaCompile::class) {
+tasks.named<JavaCompile>("compileTestJava") {
     options.compilerArgs.add("-Xlint:deprecation")
-
-    if (modProps.anyModuleNeedsPreview()) {
-        options.compilerArgs.add("--enable-preview")
-    }
-
-    val testAddModules = modProps.jvmModules.values
-        .mapNotNull { it.addModules.takeIf { s -> s.isNotBlank() } }
-        .distinct()
-        .joinToString(",")
-    if (testAddModules.isNotBlank()) {
-        options.compilerArgs.add("--add-modules=$testAddModules")
-    }
+    options.compilerArgs.addAll(modProps.jvmModules.values.flatMap { it.javaCompilerArgs() }.distinct())
 }
 
 // Code built with --add-modules=jdk.incubator.* uses the incubator on purpose:
@@ -213,13 +167,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
-    val argsList = mutableListOf<String>().apply {
-        if (modProps.anyModuleNeedsPreview()) add("--enable-preview")
-        for (module in modProps.jvmModules.values) {
-            if (module.addModules.isNotBlank()) add("--add-modules=${module.addModules}")
-        }
-    }
-    jvmArgs(argsList.distinct())
+    jvmArgs(modProps.jvmModules.values.flatMap { it.javaCompilerArgs() }.distinct())
     // Tests run on the class path: let it call restricted methods (FFM lookups,
     // System.load of the natives) without the JVM's warning, and on Java 23+ let
     // the sun.misc.Unsafe fallback backends be tested without its deprecation
@@ -246,141 +194,17 @@ dependencies {
 if (hasStonecutterExtension) {
     val mergedTables = TomlBlockReader.parse(rootProject.file("stonecutter.properties.toml"))
     ModPackaging.dependencies(project, modProps, mergedTables)
+    ModPackaging.modMenu(project, modProps, mergedTables)
     ModPackaging.resources(project, modProps, mergedTables)
-    ModPackaging.natives(project, modProps)
     ModPackaging.jars(project, modProps)
+    NativeTasks.register(project, modProps)
     PlatformJars.register(project, modProps.publishPlatforms, modProps.modVersion)
-}
 
-if (hasStonecutterExtension) {
-    tasks.named("compileJava") {
-        dependsOn("stonecutterGenerate")
-    }
-    tasks.named("compileTestJava") {
-        dependsOn("stonecutterGenerateTest")
-    }
+    tasks.named("compileJava") { dependsOn("stonecutterGenerate") }
+    tasks.named("compileTestJava") { dependsOn("stonecutterGenerateTest") }
 }
 
 configurations {
     named("testCompileClasspath") { extendsFrom(configurations["compileClasspath"]) }
     named("testRuntimeClasspath") { extendsFrom(configurations["runtimeClasspath"]) }
-}
-
-val resourceDirs = mutableListOf<File>()
-
-for ((name, _) in modProps.jvmModules) {
-    val moduleResDir = project.file("src/$name/resources")
-    if (moduleResDir.exists()) {
-        resourceDirs.add(moduleResDir)
-    }
-}
-
-val optimizeTasks = resourceDirs.mapIndexed { index, dir ->
-    val taskName = "optimizeTextures${if (index == 0) "" else "_$index"}"
-    if (tasks.findByName(taskName) == null) {
-        tasks.register<OptimizeTexturesTask>(taskName) {
-            group = "bichal"
-            description = "Optimize PNGs in ${dir.relativeTo(projectDir)} using oxipng."
-            resourcesDir.set(dir)
-            rootCacheDir.set(layout.buildDirectory.dir("bichal-tools-cache"))
-            tools.set(modProps.tools)
-            // Lets Gradle mark this task UP-TO-DATE when the PNGs haven't changed
-            // since the last successful run -- see the property's doc for why.
-            optimizedMarker.set(layout.buildDirectory.file("bichal-tools-cache/$taskName.receipt"))
-        }
-    } else {
-        tasks.named(taskName)
-    }
-}
-
-if (tasks.findByName("optimizeAllTextures") == null) {
-    tasks.register("optimizeAllTextures") {
-        group = "bichal"
-        description = "Optimize all textures (main and modules)."
-        dependsOn(optimizeTasks)
-    }
-}
-
-if (tasks.findByName("optimizeTextures") == null) {
-    tasks.register("optimizeTextures") {
-        group = "bichal"
-        description = "Optimize all textures (main and modules)."
-        dependsOn("optimizeAllTextures")
-    }
-}
-
-if (tasks.findByName("optimizeAllTextures") != null) {
-    tasks.named("processResources") {
-        dependsOn("optimizeAllTextures")
-    }
-}
-
-// ---------------------------------------------------------------------
-// Native libraries ([natives.<name>] in the TOML)
-//
-// Registered once on the root project (natives do not vary per Minecraft
-// version), like the JVM-module preprocess tasks above:
-//   buildNative<Name>   CMake build for the host -> natives/<os>/<arch>/<file>
-//   buildNatives        all of the above
-//   nativeHeaders<Name> zip of the public headers, for a `native-headers`
-//                       publication artifact
-// -Pbichal.native.build=true makes processResources depend on buildNatives,
-// so the jar carries a freshly built host binary (CI does this); without it
-// the committed binaries under natives/ are used as they are.
-// ---------------------------------------------------------------------
-
-val nativeSpecs = modProps.natives.values
-if (nativeSpecs.isNotEmpty()) {
-    val host = NativePlatform.host()
-    val buildTasks = nativeSpecs.filter { it.cmakeDir != null }.map { spec ->
-        val taskName = "buildNative${spec.taskSuffix}"
-        if (rootProject.tasks.names.contains(taskName)) {
-            rootProject.tasks.named(taskName)
-        } else {
-            rootProject.tasks.register<CMakeBuildTask>(taskName) {
-                group = "bichal"
-                description = "Builds native library '${spec.name}' (${spec.cmakeDir}) for ${host.classifier} with CMake."
-                sourceDir.set(rootProject.layout.projectDirectory.dir(spec.cmakeDir!!))
-                target.set(spec.name)
-                buildType.set(providers.gradleProperty("bichal.native.buildType").orElse("Release"))
-                cmakeArgs.set(providers.gradleProperty("bichal.native.cmakeArgs")
-                    .map { it.split(' ').filter(String::isNotBlank) }.orElse(emptyList()))
-                runTests.set(providers.gradleProperty("bichal.native.test").map { it.toBoolean() }.orElse(true))
-                buildDir.set(rootProject.layout.buildDirectory.dir("native/${spec.name}/${host.classifier}"))
-                outputLibrary.set(rootProject.layout.projectDirectory.file("natives/${host.sourcePath}/${spec.fileName(host)}"))
-            }
-        }
-    }
-
-    for (spec in nativeSpecs.filter { it.headersDir != null }) {
-        val taskName = "nativeHeaders${spec.taskSuffix}"
-        if (!rootProject.tasks.names.contains(taskName)) {
-            rootProject.tasks.register<Zip>(taskName) {
-                group = "bichal"
-                description = "Packages the public headers of native library '${spec.name}'."
-                from(rootProject.layout.projectDirectory.dir(spec.headersDir!!))
-                archiveBaseName.set("${modProps.modId}-${spec.name}")
-                archiveVersion.set(modProps.modVersion)
-                archiveClassifier.set("native-headers")
-                destinationDirectory.set(rootProject.layout.buildDirectory.dir("native/headers"))
-            }
-        }
-    }
-
-    if (!rootProject.tasks.names.contains("buildNatives")) {
-        rootProject.tasks.register("buildNatives") {
-            group = "bichal"
-            description = "Builds every CMake-backed [natives.*] library for the host platform."
-            dependsOn(buildTasks)
-        }
-    }
-
-    if (providers.gradleProperty("bichal.native.build").map { it.toBoolean() }.getOrElse(false)) {
-        tasks.named("processResources") {
-            dependsOn(buildTasks)
-        }
-        tasks.matching { it.name == "collectNatives" }.configureEach {
-            dependsOn(buildTasks)
-        }
-    }
 }

@@ -3,20 +3,23 @@ plugins {
     `maven-publish`
 }
 
-// group/version only matter for the published-plugin consumption path (see README
-// "Two ways a mod can consume this repo"). When a mod uses the sibling-folder
-// includeBuild path instead, Gradle substitutes the plugin directly from source and
-// never looks at these coordinates.
+// Only the published plugin has coordinates that matter (.github/workflows/publish.yml): a mod
+// with this repository next to it (includeBuild) gets the plugins from source.
 group = "org.bichal.bichal"
 version = providers.gradleProperty("bichalBuildLogicVersion").getOrElse("0.0.0-local")
 
 repositories {
-    gradlePluginPortal()
+    // Each group from the repository that has it: asking the others is slow, and one that does
+    // not answer would fail the build.
+    fun only(name: String, url: String, vararg groups: String) = exclusiveContent {
+        forRepository { maven(url) { this.name = name } }
+        filter { groups.forEach { includeGroupAndSubgroups(it) } }
+    }
+    only("KikuGie", "https://maven.kikugie.dev/releases", "dev.kikugie")
+    only("NeoForged", "https://maven.neoforged.net/releases/", "net.neoforged")
+    only("Fabric", "https://maven.fabricmc.net/", "net.fabricmc")
     mavenCentral()
-    maven("https://maven.kikugie.dev/releases") { name = "KikuGie Releases" }
-    maven("https://maven.kikugie.dev/snapshots") { name = "KikuGie Snapshots" }
-    maven("https://maven.neoforged.net/releases/") { name = "NeoForged" }
-    maven("https://maven.fabricmc.net/") { name = "Fabric" }
+    gradlePluginPortal()
 }
 
 // Versions come from gradle/libs.versions.toml (the `libs` accessors below), not from
@@ -26,7 +29,6 @@ dependencies {
     implementation(libs.moddev.plugin)
     implementation(libs.loom.plugin)
     implementation(libs.foojay.plugin)
-    implementation(libs.gson)
 
     testImplementation(platform(libs.junit.bom))
     testImplementation(libs.junit.jupiter)
@@ -35,6 +37,11 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// The JNI symbol check runs from the plugin (VerifyJniSymbolsTask).
+tasks.processResources {
+    from("tools/verify-jni-symbols.sh") { into("net/bichal/gradle") }
 }
 
 // Class-based plugins. bichal.settings is a settings plugin: a mod's
@@ -59,7 +66,7 @@ gradlePlugin {
 }
 
 // `kotlin-dsl` auto-registers every `src/main/kotlin/*.gradle.kts` precompiled script
-// plugin (bichal.neoforge-mod, bichal.neoforge-mod-example) as a real Gradle plugin,
+// plugin (bichal.neoforge-mod, bichal.fabric-mod, ...) as a real Gradle plugin,
 // markers included -- `maven-publish` just needs a `publishing {}` block to know where
 // to put them. Publishing goes to a plain directory, not a real Maven server: CI copies
 // that directory's contents onto the `gh-pages` branch (see

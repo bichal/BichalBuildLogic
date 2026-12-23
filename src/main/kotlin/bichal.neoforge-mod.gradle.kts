@@ -1,10 +1,8 @@
-@file:Suppress("DestructuringDeclaration")
-
 import net.bichal.gradle.ModBuildProperties
 import net.bichal.gradle.NeoForgeMutexPlugin
 import net.bichal.gradle.BichalModExtension
 import dev.kikugie.stonecutter.build.StonecutterBuildExtension
-import java.util.*
+import java.util.Properties
 import java.util.zip.ZipFile
 
 // A NeoForge mod node (ModDevGradle). The loader-independent part of the
@@ -32,21 +30,16 @@ repositories {
 neoForge {
     version = modProps.neoVersion
 
-    val parchmentVersion = modProps.parchmentVersion.isNotBlank()
-
-    if (parchmentVersion) {
+    if (modProps.parchmentVersion.isNotBlank()) {
         parchment {
             mappingsVersion = modProps.parchmentVersion
             minecraftVersion = modProps.mcVersion
         }
     }
-}
 
-// This must happen before the NeoForge extension is finalised,
-// so we do it in the configuration phase, not in afterEvaluate.
-neoForge {
-    mods {
-        if (hasStonecutterExtension) {
+    // Here and not in afterEvaluate: the extension is finalised by then.
+    if (hasStonecutterExtension) {
+        mods {
             register(modProps.modId) {
                 sourceSet(mainSourceSet)
                 for (module in modProps.jvmModules.values) {

@@ -3,22 +3,22 @@ package net.bichal.gradle
 import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.GradleException
 import org.gradle.api.Project
+import org.gradle.api.artifacts.ModuleDependency
 import org.gradle.api.tasks.Copy
-import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.bundling.ZipEntryCompression
 import org.gradle.language.jvm.tasks.ProcessResources
 import java.io.File
 
 /**
- * What every mod's build.gradle.kts used to repeat, driven by the merged TOML:
+ * The packaging every mod shares, driven by the merged TOML:
  *
  * - [resources]: `META-INF/neoforge.mods.toml` and `*.mixins.json` expansion, and
  *   the legal files (LICENSE, LICENSE-*, NOTICE written by `bichal sync` from
  *   bichal-build-logic/legal) in every jar and sources jar under `META-INF/`.
  * - [jars]: shared jar settings and `buildAndCollect`.
  * - [dependencies]: `[depends_on.<id>]` Maven repositories and dependencies.
- * - [natives]: `collectNatives`, staging `natives/<os>/<arch>/` into the jar.
+ * - [modMenu]: Mod Menu's API for the Fabric builds that open their settings from it.
  */
 object ModPackaging {
 
@@ -142,6 +142,7 @@ object ModPackaging {
         }
         project.tasks.named("sourcesJar", Jar::class.java) {
             from(legal) { into("META-INF") }
+            exclude("natives/**") // resources of the jar, not sources
         }
     }
 
@@ -155,7 +156,7 @@ object ModPackaging {
             exclude("**/*.kotlin_module", "**/*.kotlin_builtins")
         }
 
-        val collect = project.tasks.register("buildAndCollect", Copy::class.java) {
+        project.tasks.register("buildAndCollect", Copy::class.java) {
             group = "build"
             description = "Builds the mod, sources and per-system jars into build/libs/<mod version>/."
             from(project.tasks.named(releaseJar(project)))
@@ -165,6 +166,28 @@ object ModPackaging {
         }
         // Publishing is never a side effect of building: mods that depend on this
         // one get a local build through an explicit `publishToMavenLocal`.
+    }
+
+    /** The configuration a mod comes in through as [name]: `modImplementation` where Loom has to remap it. */
+    private fun modConfiguration(props: ModBuildProperties, name: String): String =
+        if (props.isFabric && props.obfuscated) "mod${name.replaceFirstChar { it.uppercase() }}" else name
+
+    /**
+     * `[mod] mod_menu = true`: the Fabric builds compile against Mod Menu's API, in the version of the
+     * Minecraft block's `modmenu_version`, for the entrypoint that opens the mod's settings. It is neither
+     * bundled nor required: Mod Menu calls the entrypoint when it is installed.
+     */
+    fun modMenu(project: Project, props: ModBuildProperties, tables: List<TomlBlockReader.Table>) {
+        val wanted = TomlBlockReader.find(tables, "mod")?.entries?.get("mod_menu").toBoolean()
+        if (!wanted || !props.isFabric) return
+        project.repositories.maven {
+            name = "Terraformers"
+            setUrl("https://maven.terraformersmc.com/releases/")
+            content { includeGroup("com.terraformersmc") }
+        }
+        val dependency = project.dependencies.create("com.terraformersmc:modmenu:${props.req(project, "modmenu_version")}")
+        (dependency as ModuleDependency).isTransitive = false
+        project.dependencies.add(modConfiguration(props, "compileOnly"), dependency)
     }
 
     /**
@@ -205,94 +228,10 @@ object ModPackaging {
                     content { includeGroup(group) }
                 }
             }
-            // Remapping Loom (Fabric 1.21.x) only remaps mods that come in through mod* configurations.
-            val remapped = props.isFabric && props.mcVersion.startsWith("1.")
             project.dependencies.add(
-                table.entries["configuration"] ?: if (remapped) "modImplementation" else "implementation",
+                table.entries["configuration"] ?: modConfiguration(props, "implementation"),
                 "$coordinates:$version"
             )
         }
-    }
-
-    /**
-     * `collectNatives`: copies `natives/<os>/<arch>/<file>` of every
-     * `[natives.<name>]` platform into the jar as `natives/<os>-<arch>/<file>`
-     * (`jar_name_<os>` renames it there).
-     *
-     * `-Pbichal.native.mode=fat|auto|off` (every platform, host only, none),
-     * `-Pbichal.native.target=<os>-<arch>` (one platform) and
-     * `-Pbichal.native.strict=true` (CI: every declared platform of every
-     * library must be present). `-P<mod id>.native.*` works too. A missing
-     * `required` library only warns, except for the host platform under
-     * `buildAndCollect`, which can always be built locally.
-     */
-    fun natives(project: Project, props: ModBuildProperties) {
-        val specs = props.natives.values
-        if (specs.isEmpty()) return
-
-        fun flag(name: String): String? = project.providers.gradleProperty("bichal.native.$name")
-            .orElse(project.providers.gradleProperty("${props.modId}.native.$name")).orNull
-        val collecting = project.gradle.startParameter.taskNames.any { it.endsWith("buildAndCollect") }
-        val mode = if (collecting) "fat" else flag("mode") ?: "fat"
-        val target = flag("target")?.takeIf { it.isNotBlank() }?.let(::normalizeTarget)
-        val strict = flag("strict").toBoolean()
-        val host = NativePlatform.host()
-        val sourceRoot = project.rootDir.resolve("natives")
-        val outDir = project.layout.buildDirectory.dir("generated/natives")
-
-        fun selected(platform: NativePlatform): Boolean = when {
-            target != null -> platform.classifier == target
-            mode == "off" -> false
-            mode == "auto" -> platform == host
-            else -> true
-        }
-
-        val collect = project.tasks.register("collectNatives", Copy::class.java) {
-            group = "bichal"
-            description = "Stages natives/<os>/<arch>/ into the jar as natives/<os>-<arch>/."
-            // Every selected file is declared whether or not it exists yet: the host's
-            // may be built by buildNative<Name> in this same run (-Pbichal.native.build),
-            // and a missing source is simply skipped by the copy. Which ones are
-            // missing is therefore decided when the task runs, not when it is configured.
-            val expected = mutableListOf<ExpectedNative>()
-            for (spec in specs) {
-                for (platform in spec.platforms.filter(::selected)) {
-                    val file = sourceRoot.resolve(platform.sourcePath).resolve(spec.fileName(platform))
-                    from(file) {
-                        into("natives/${platform.classifier}")
-                        spec.jarName(platform)?.let { name -> rename { name } }
-                    }
-                    val hostRequired = spec.required && collecting && platform == host
-                    expected += ExpectedNative(file, "${spec.name} for ${platform.classifier} (natives/${platform.sourcePath}/${spec.fileName(platform)})",
-                        strict || hostRequired, strict || spec.required)
-                }
-            }
-            into(outDir)
-            doFirst {
-                val missing = expected.filter { it.report && !it.file.exists() }
-                if (missing.isNotEmpty()) {
-                    val message = "[bichal] Missing native libraries: ${missing.joinToString { it.label }}. Build them " +
-                            "(buildNatives, or CI) first; without them those platforms use the mod's Java fallback."
-                    if (expected.any { it.fatal && !it.file.exists() }) throw GradleException(message) else logger.warn(message)
-                }
-            }
-        }
-
-        project.extensions.getByType(SourceSetContainer::class.java).named("main") {
-            resources.srcDir(outDir)
-        }
-        project.tasks.named("processResources") { dependsOn(collect) }
-    }
-
-    /** A native library collectNatives stages, checked for when the task runs. */
-    private data class ExpectedNative(val file: java.io.File, val label: String, val fatal: Boolean, val report: Boolean) :
-        java.io.Serializable
-
-    /** Accepts `linux-x86_64`, `linux_x86_64` and Rust-style triples (`x86_64-pc-windows-msvc`). */
-    private fun normalizeTarget(raw: String): String = when {
-        raw.contains("pc-windows") -> if (raw.startsWith("aarch64")) "windows-aarch64" else "windows-x86_64"
-        raw.contains("apple-darwin") -> if (raw.startsWith("aarch64")) "macos-aarch64" else "macos-x86_64"
-        raw.contains("linux") && raw.contains("-unknown-") -> "linux-${raw.substringBefore('-')}"
-        else -> raw.replace('_', '-').replace("x86-64", "x86_64")
     }
 }

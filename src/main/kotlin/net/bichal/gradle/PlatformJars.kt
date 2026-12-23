@@ -1,5 +1,3 @@
-@file:Suppress("unused")
-
 package net.bichal.gradle
 
 import org.gradle.api.Project
