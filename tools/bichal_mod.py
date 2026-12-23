@@ -18,6 +18,7 @@ BUILD_LOGIC = Path(__file__).resolve().parent.parent
 MOD_TOML = "mod.stonecutter.properties.toml"
 COMMON_TOML = "common.stonecutter.properties.toml"
 DEFAULT_TOKEN = "BICHAL_SYNC_TOKEN"
+NEOFORGE, FABRIC = "neoforge", "fabric"
 
 
 class BichalError(Exception):
@@ -146,6 +147,18 @@ class Mod:
         return [v for v in self.available_versions if v not in sc.get("exclude_versions", [])]
 
     @property
+    def builds(self) -> list[tuple[str, str, str]]:
+        """(name, version, loader) of every build: "1.21.1" on NeoForge, "1.21.1-fabric" on Fabric. The versions in
+        `fabric_only` have no NeoForge one (BichalSettingsPlugin.nodes)."""
+        sc = self.config.get("stonecutter", {})
+        loaders = list(sc.get("loaders") or [NEOFORGE])
+        unknown = [loader for loader in loaders if loader not in (NEOFORGE, FABRIC)]
+        if unknown:
+            raise BichalError(f"[stonecutter] loaders {unknown} unknown; use any of {[NEOFORGE, FABRIC]}")
+        return [(v if loader == NEOFORGE else f"{v}-{loader}", v, loader) for v in self.stonecutter_versions
+                for loader in loaders if not (loader == NEOFORGE and v in sc.get("fabric_only", []))]
+
+    @property
     def natives(self) -> dict[str, dict]:
         return self.config.get("natives", {})
 
@@ -169,10 +182,20 @@ def load_mod(root: Path, build_logic: Path = BUILD_LOGIC) -> Mod:
     return mod
 
 
+def obfuscated(minecraft: str) -> bool:
+    """Minecraft 1.x: obfuscated, on Java 21. 26.x has Mojang's names (ModBuildProperties.isObfuscated)."""
+    return minecraft.startswith("1.")
+
+
 def java_for(minecraft: str) -> int:
     """Same rule as ModBuildProperties.requiredJava."""
-    parts = [int(p) for p in re.findall(r"\d+", minecraft)[:2]]
-    return 25 if parts and parts[0] >= 26 else 21
+    return 21 if obfuscated(minecraft) else 25
+
+
+def version_order(version: str) -> list[tuple]:
+    """Sorts versions as people read them: 0.3.1.1 < 0.3.2 < 0.4.0-beta < 0.4.0, 21.1.9 < 21.1.10."""
+    parts = [(2, int(part), "") if part.isdigit() else (0, 0, part) for part in re.findall(r"\d+|[a-zA-Z]+", version)]
+    return parts + [(1, 0, "")]  # an end comes after a word and before a number
 
 
 def java_home(java: int) -> str:

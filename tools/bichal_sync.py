@@ -1,8 +1,9 @@
 """Shared files: what bichal-build-logic keeps identical in every mod.
 
 shared/manifest.toml lists them. `bichal sync` writes them into a mod
-checkout, `bichal check` reports what differs (CI fails or warns on it), and
-.github/workflows/mods.yml pushes them to every repository in mods.toml.
+checkout and `bichal check` reports what differs (each mod's CI warns about it).
+The Mods workflow (.github/workflows/mods.yml) does either for the repositories in
+mods.toml: a check whenever something here changes, a sync when it is run for one.
 """
 from __future__ import annotations
 

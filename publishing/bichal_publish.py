@@ -17,7 +17,7 @@ Commands (all write only under --out unless they publish):
              GitHub release, upload table. Nothing leaves the machine.
   publish    upload a plan: --targets github,modrinth,curseforge (each one optional)
   sync       push the description to Modrinth (CurseForge has no description API:
-             its HTML is written for pasting, see README)
+             its HTML is written for pasting)
 
 Only the standard library is required, plus markdown-it-py for the HTML rendering
 (`pip install markdown-it-py`). Tokens come from the environment or a .env file
@@ -31,16 +31,20 @@ import argparse
 import dataclasses
 import hashlib
 import html
+import http.client
 import json
 import os
 import re
 import subprocess
 import sys
-import tomllib
 import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+
+from bichal_mod import BUILD_LOGIC, FABRIC, NEOFORGE, BichalError, Mod, java_for, load_dotenv, load_mod  # noqa: E402
 
 MODRINTH_API = "https://api.modrinth.com/v2"
 CURSEFORGE_API = "https://minecraft.curseforge.com/api"
@@ -55,7 +59,7 @@ OS_LABELS = {
 }
 
 
-class PublishError(Exception):
+class PublishError(BichalError):
     pass
 
 
@@ -65,8 +69,8 @@ class PublishError(Exception):
 # Per loader: display name, CurseForge loader tag, and the dependencies every
 # file of that loader has on top of [publish.dependencies] (Fabric API).
 LOADERS = {
-    "neoforge": {"name": "NeoForge", "curseforge": "NeoForge", "modrinth_deps": [], "curseforge_deps": []},
-    "fabric": {"name": "Fabric", "curseforge": "Fabric",
+    NEOFORGE: {"name": "NeoForge", "curseforge": "NeoForge", "modrinth_deps": [], "curseforge_deps": []},
+    FABRIC: {"name": "Fabric", "curseforge": "Fabric",
                "modrinth_deps": [{"project_id": "P7dR8mSH", "dependency_type": "required"}],
                "curseforge_deps": [{"slug": "fabric-api", "type": "requiredDependency"}]},
 }
@@ -83,14 +87,16 @@ class Dependency:
 
 @dataclasses.dataclass
 class Build:
-    name: str  # Stonecutter build, e.g. "1.21.1"
+    name: str  # Stonecutter build: "1.21.1", or "1.21.1-fabric" on Fabric
     game_versions: list[str]
     java: int
-    loader: str = "neoforge"  # neoforge / fabric; Fabric builds are named "<version>-fabric"
+    loader: str
 
 
 @dataclasses.dataclass
 class ModConfig:
+    """What the publisher needs of a mod's configuration, checked."""
+
     root: Path
     mod_id: str
     name: str
@@ -128,48 +134,10 @@ class ModConfig:
         return envs
 
 
-def java_for(minecraft: str) -> int:
-    """bichal_mod.java_for (ModBuildProperties.requiredJava), or the same rule when the publisher runs on its own."""
-    try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-        from bichal_mod import java_for as shared
-    except ImportError:
-        parts = [int(p) for p in re.findall(r"\d+", minecraft)[:3]]
-        return 25 if parts and parts[0] >= 26 else 21
-    return shared(minecraft)
-
-
-def read_mod_toml(root: Path) -> tuple[dict, list[str]]:
-    """The mod's configuration merged with bichal-build-logic's common TOML (the
-    same merge the build does) and the Minecraft builds it declares."""
-    toml_path = root / "mod.stonecutter.properties.toml"
-    if not toml_path.exists():
-        raise PublishError(f"{toml_path} not found")
-    tools = Path(__file__).resolve().parent.parent / "tools"
-    if str(tools) not in sys.path:
-        sys.path.insert(0, str(tools))
-    try:
-        import bichal_mod
-    except ImportError:  # publisher used on its own: no common TOML to merge
-        with toml_path.open("rb") as f:
-            data = tomllib.load(f)
-        return data, list((data.get("stonecutter") or {}).get("versions", []))
-    try:
-        mod = bichal_mod.load_mod(root)
-    except bichal_mod.BichalError as e:
-        raise PublishError(str(e)) from e
-    return mod.config, mod.stonecutter_versions
-
-
 def load_config(root: Path) -> ModConfig:
-    toml_path = root / "mod.stonecutter.properties.toml"
-    data, versions = read_mod_toml(root)
-    mod = data.get("mod") or {}
-    publish = data.get("publish") or {}
-    for key in ("id", "name", "version"):
-        if key not in mod:
-            raise PublishError(f"[mod] {key} is missing in {toml_path}")
-
+    loaded: Mod = load_mod(root)
+    data = loaded.config
+    mod, publish = data["mod"], data.get("publish") or {}
     side = str(mod.get("side", "BOTH")).upper()
     default_client = "unsupported" if side == "SERVER" else "required"
     default_server = "unsupported" if side == "CLIENT" else "required"
@@ -199,30 +167,25 @@ def load_config(root: Path) -> ModConfig:
             raise PublishError(f"[publish.dependencies.{dep_id}] type {dtype!r} unknown")
         dependencies.append(Dependency(dep_id, dtype, dep.get("modrinth"), dep.get("curseforge"), dep.get("github")))
 
-    loaders = list((data.get("stonecutter") or {}).get("loaders") or ["neoforge"])
-    unknown = [l for l in loaders if l not in LOADERS]
-    if unknown:
-        raise PublishError(f"[stonecutter] loaders {unknown} unknown; use any of {list(LOADERS)}")
     builds = []
-    for build in versions:
-        block = data.get(build) or {}
-        gv = list(block.get("game_versions") or [block.get("minecraft_version", build)])
+    for name, version, loader in loaded.builds:
+        block = data.get(version) or {}
+        minecraft = block.get("minecraft_version", version)
+        gv = list(block.get("game_versions") or [minecraft])
         lower = str(block.get("minecraft_version_range", "")).strip("[(").split(",")[0]
         if lower and lower != gv[0]:
-            raise PublishError(f'["{build}"] minecraft_version_range starts at {lower} but game_versions at {gv[0]}')
-        if block.get("minecraft_version", build) not in gv:
-            raise PublishError(f'["{build}"] builds against {block.get("minecraft_version", build)}, which is not in game_versions {gv}')
-        for loader in loaders:
-            name = build if loader == "neoforge" else f"{build}-{loader}"
-            builds.append(Build(name, gv, int(block.get("java", java_for(block.get("minecraft_version", build)))), loader))
+            raise PublishError(f'["{version}"] minecraft_version_range starts at {lower} but game_versions at {gv[0]}')
+        if minecraft not in gv:
+            raise PublishError(f'["{version}"] builds against {minecraft}, which is not in game_versions {gv}')
+        builds.append(Build(name, gv, int(block.get("java", java_for(minecraft))), loader))
     if not builds:
         raise PublishError("[stonecutter] versions is empty")
 
     return ModConfig(
         root=root,
-        mod_id=mod["id"],
-        name=mod["name"],
-        version=str(mod["version"]),
+        mod_id=loaded.id,
+        name=loaded.name,
+        version=str(loaded.version),
         side=side,
         github=github,
         modrinth_id=os.environ.get("MODRINTH_ID") or publish.get("modrinth_id") or None,
@@ -419,7 +382,7 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
     readme = (cfg.root / "README.md").read_text(encoding="utf-8")
     changelog_path = cfg.root / "docs" / "changelogs" / f"{cfg.version}.md"
     changelog = changelog_path.read_text(encoding="utf-8").strip() + "\n" if changelog_path.exists() else ""
-    jars = find_jars(dist, cfg) if dist and dist.exists() else {}
+    jars = find_jars(dist, cfg)
 
     files = []
     several_loaders = len({b.loader for b in cfg.builds}) > 1
@@ -431,7 +394,7 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
         number = f"{cfg.version}-{label}"
         if several_loaders:  # e.g. "0.2.3 1.21.1 Fabric" / "0.2.3-1.21.1-fabric"
             display += f" {loader['name']}"
-            if build.loader != "neoforge":  # NeoForge keeps the numbers published before Fabric
+            if build.loader != NEOFORGE:  # NeoForge keeps the numbers published before Fabric
                 number += f"-{build.loader}"
         universal = build_jars.get("universal")
         entry = {
@@ -453,6 +416,7 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
                 "release_type": cfg.release_type, "side": cfg.side,
                 "client_side": cfg.client_side, "server_side": cfg.server_side},
         "tag": tag,
+        "platforms": cfg.platforms,
         "changelog": changelog,
         "changelog_path": str(changelog_path),
         "readme_warnings": lint_readme(readme),
@@ -476,7 +440,8 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
     return plan
 
 
-def check_plan(plan: dict, online: bool) -> list[str]:
+def check_plan(plan: dict, sites: list[str]) -> list[str]:
+    """What is wrong with a plan. `sites`: the ones asked whether they know its game versions."""
     errors = []
     mod = plan["mod"]
     if plan.get("tag") and plan["tag"] != f"v{mod['version']}":
@@ -486,51 +451,56 @@ def check_plan(plan: dict, online: bool) -> list[str]:
     for f in plan["files"]:
         if not f["universal"]:
             errors.append(f"no jar built for {f['build']}")
+            continue
+        absent = [p for p in plan["platforms"] if p not in f["platforms"]] + ([] if f["sources"] else ["sources"])
+        if absent:
+            errors.append(f"no {'/'.join(absent)} jar built for {f['build']}")
     names = [f["version_number"] for f in plan["files"]]
     if len(set(names)) != len(names):
         errors.append(f"duplicate version numbers {names}: give each build distinct game_versions")
-    if online:
-        if plan["modrinth"]["project"]:
-            try:
-                known = {t["version"] for t in http_json("GET", f"{MODRINTH_API}/tag/game_version")}
-                for f in plan["files"]:
-                    missing = [v for v in f["game_versions"] if v not in known]
-                    if missing:
-                        errors.append(f"Modrinth does not know game versions {missing} ({f['build']})")
-            except PublishError as e:
-                errors.append(f"could not list Modrinth game versions: {e}")
-        if plan["curseforge"]["project"] and os.environ.get("CURSEFORGE_TOKEN"):
-            try:
-                cf = CurseForgeVersions.fetch(os.environ["CURSEFORGE_TOKEN"])
-                for f in plan["files"]:
-                    cf.ids(f, plan, errors)
-            except PublishError as e:
-                errors.append(f"could not list CurseForge game versions: {e}")
+    if "modrinth" in sites and plan["modrinth"]["project"]:
+        try:
+            known = {t["version"] for t in http_json("GET", f"{MODRINTH_API}/tag/game_version")}
+            for f in plan["files"]:
+                missing = [v for v in f["game_versions"] if v not in known]
+                if missing:
+                    errors.append(f"Modrinth does not know game versions {missing} ({f['build']})")
+        except PublishError as e:
+            errors.append(f"could not list Modrinth game versions: {e}")
+    if "curseforge" in sites and plan["curseforge"]["project"] and os.environ.get("CURSEFORGE_TOKEN"):
+        try:
+            cf = CurseForgeVersions.fetch(os.environ["CURSEFORGE_TOKEN"])
+            for f in plan["files"]:
+                cf.ids(f, plan, errors)
+        except PublishError as e:
+            errors.append(f"could not list CurseForge game versions: {e}")
     return errors
 
 
 # --------------------------------------------------------------------------- http
 
 
-def http_json(method: str, url: str, token: str | None = None, body: dict | None = None,
-              headers: dict | None = None) -> object:
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("User-Agent", USER_AGENT)
-    if data is not None:
-        req.add_header("Content-Type", "application/json")
-    for k, v in (headers or {}).items():
-        req.add_header(k, v)
-    if token:
-        req.add_header("Authorization", token)
+def http_send(method: str, url: str, headers: dict, data: bytes | None = None, timeout: int = 60) -> object:
+    """The JSON a site answers with (None for an empty answer); whatever goes wrong is a PublishError."""
+    req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": USER_AGENT, **headers})
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
             return json.loads(raw) if raw else None
     except urllib.error.HTTPError as e:
         raise PublishError(f"{method} {url} -> HTTP {e.code}: {e.read().decode(errors='replace')[:500]}") from e
-    except urllib.error.URLError as e:
-        raise PublishError(f"{method} {url} -> {e.reason}") from e
+    except (OSError, http.client.HTTPException, ValueError) as e:  # refused, timed out, cut short, not JSON
+        raise PublishError(f"{method} {url} -> {getattr(e, 'reason', None) or e or type(e).__name__}") from e
+
+
+def http_json(method: str, url: str, token: str | None = None, body: dict | None = None,
+              headers: dict | None = None) -> object:
+    headers = dict(headers or {})
+    if token:
+        headers["Authorization"] = token
+    if body is None:
+        return http_send(method, url, headers)
+    return http_send(method, url, {**headers, "Content-Type": "application/json"}, json.dumps(body).encode())
 
 
 def http_multipart(url: str, fields: dict[str, str], files: dict[str, Path], headers: dict) -> object:
@@ -543,17 +513,8 @@ def http_multipart(url: str, fields: dict[str, str], files: dict[str, Path], hea
         parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{path.name}\"\r\n"
                      f"Content-Type: application/java-archive\r\n\r\n".encode() + path.read_bytes() + b"\r\n")
     parts.append(f"--{boundary}--\r\n".encode())
-    req = urllib.request.Request(url, data=b"".join(parts), method="POST")
-    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
-    req.add_header("User-Agent", USER_AGENT)
-    for k, v in headers.items():
-        req.add_header(k, v)
-    try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            raw = resp.read()
-            return json.loads(raw) if raw else None
-    except urllib.error.HTTPError as e:
-        raise PublishError(f"POST {url} -> HTTP {e.code}: {e.read().decode(errors='replace')[:500]}") from e
+    return http_send("POST", url, {**headers, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+                     b"".join(parts), timeout=300)
 
 
 # --------------------------------------------------------------------------- curseforge
@@ -645,22 +606,25 @@ def publish_modrinth(plan: dict, dry: bool, log, out: Path) -> None:
         raise PublishError("MODRINTH_TOKEN is not set")
     existing = [] if dry else http_json("GET", f"{MODRINTH_API}/project/{project}/version", token)
     numbers = {v["version_number"] for v in existing}
+    released = {f["version_number"] for f in plan["files"]}
     for f in plan["files"]:
         data = modrinth_payload(plan, f)
         if f["version_number"] in numbers:
             log(f"modrinth: {f['version_number']} already published, skipping")
-            continue
-        log(f"modrinth: create {data['name']} ({', '.join(f['game_versions'])})")
-        if dry:
-            continue
-        http_multipart(f"{MODRINTH_API}/version", {"data": json.dumps(data)}, {"file": Path(f["universal"])},
-                       {"Authorization": token})
-        # Only the newest version per Minecraft range stays featured.
+        else:
+            log(f"modrinth: create {data['name']} ({', '.join(f['game_versions'])})")
+            if not dry:
+                http_multipart(f"{MODRINTH_API}/version", {"data": json.dumps(data)}, {"file": Path(f["universal"])},
+                               {"Authorization": token})
+        # Only the newest version per Minecraft range stays featured. Also for a file that was published
+        # already: the run that did it may have stopped before this.
         for old in existing:
-            if (old.get("featured") and set(old["game_versions"]) <= set(f["game_versions"])
+            if (old.get("featured") and old["version_number"] not in released
+                    and set(old["game_versions"]) <= set(f["game_versions"])
                     and set(old.get("loaders", [])) <= {f["loader"]}):
                 log(f"modrinth: unfeature {old['version_number']}")
                 http_json("PATCH", f"{MODRINTH_API}/version/{old['id']}", token, {"featured": False})
+                old["featured"] = False
 
 
 def modrinth_payload(plan: dict, f: dict) -> dict:
@@ -714,6 +678,9 @@ def publish_curseforge(plan: dict, dry: bool, log, out: Path) -> None:
         if not dry:
             http_multipart(f"{CURSEFORGE_API}/projects/{project}/upload-file", {"metadata": json.dumps(payload)},
                            {"file": Path(f["universal"])}, {"X-Api-Token": token})
+
+
+TARGETS = {"github": publish_github, "modrinth": publish_modrinth, "curseforge": publish_curseforge}
 
 
 def github_assets(plan: dict) -> list[str]:
@@ -848,18 +815,6 @@ def preview_html(plan: dict, modrinth_md: str, cf_html: str) -> str:
 # --------------------------------------------------------------------------- cli
 
 
-def load_env(mod: Path) -> None:
-    """.env from the current directory, the mod and bichal-build-logic (tools/bichal_mod.py)."""
-    tools = Path(__file__).resolve().parent.parent / "tools"
-    if str(tools) not in sys.path:
-        sys.path.insert(0, str(tools))
-    try:
-        from bichal_mod import BUILD_LOGIC, load_dotenv
-    except ImportError:
-        return
-    load_dotenv(Path.cwd(), mod, BUILD_LOGIC)
-
-
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("command", choices=["describe", "plan", "check", "preview", "publish", "sync"])
@@ -867,11 +822,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dist", type=Path, default=None, help="directory with the built jars (default <mod>/build/libs)")
     p.add_argument("--tag", default=None, help="release tag (default v<[mod] version>); must match the version")
     p.add_argument("--out", type=Path, default=Path("publish-out"))
-    p.add_argument("--targets", default="github,modrinth,curseforge")
+    p.add_argument("--targets", default="github,modrinth,curseforge", help="where to publish, and which sites check asks")
     p.add_argument("--dry-run", action="store_true", help="do everything except the uploads")
     p.add_argument("--offline", action="store_true", help="check without querying Modrinth/CurseForge")
     args = p.parse_args(argv)
-    load_env(args.mod)
+    load_dotenv(Path.cwd(), args.mod, BUILD_LOGIC)
 
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
@@ -880,6 +835,11 @@ def main(argv: list[str] | None = None) -> int:
     def log(msg: str) -> None:
         print(msg)
         log_lines.append(msg)
+
+    targets = [t.strip() for t in args.targets.split(",") if t.strip()]
+    unknown = [t for t in targets if t not in TARGETS]
+    if unknown:
+        p.error(f"--targets {unknown} unknown; use any of {list(TARGETS)}")
 
     try:
         cfg = load_config(args.mod.resolve())
@@ -905,20 +865,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"wrote {out / 'plan.json'} and {out / 'preview.html'}")
             return 0
 
-        errors = check_plan(plan, online=not args.offline)
+        errors = check_plan(plan, [] if args.offline else targets)
         for e in errors:
             print(f"::error::{e}")
         if args.command == "check" or errors:
             return 1 if errors else 0
 
-        targets = [t.strip() for t in args.targets.split(",") if t.strip()]
-        failures = []
-        for target, fn, needed in (("github", publish_github, True),
-                                   ("modrinth", publish_modrinth, plan["modrinth"]["project"]),
-                                   ("curseforge", publish_curseforge, plan["curseforge"]["project"])):
+        failed = False
+        for target in TARGETS:
             if target not in targets:
                 continue
-            if not needed:
+            if target in SITE_TOKENS and not plan[target]["project"]:
                 log(f"{target}: no project id configured, skipped")
                 continue
             token = SITE_TOKENS.get(target)
@@ -931,15 +888,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"::warning::{skipped}")
                 continue
             try:
-                fn(plan, args.dry_run, log, out)
-            except (PublishError, subprocess.CalledProcessError) as e:
-                failures.append(f"{target}: {e}")
-                print(f"::error::{target}: {e}")
-        (out / "publish.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
-        return 1 if failures else 0
-    except PublishError as e:
-        print(f"::error::{e}")
+                TARGETS[target](plan, args.dry_run, log, out)
+            except (PublishError, OSError, subprocess.CalledProcessError) as e:  # the other sites still get theirs
+                failed = True
+                log(f"::error::{target}: {e}")
+        return 1 if failed else 0
+    except BichalError as e:
+        log(f"::error::{e}")
         return 1
+    finally:
+        if log_lines:
+            (out / "publish.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

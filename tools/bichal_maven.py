@@ -8,21 +8,14 @@ Here the index is made from the versions whose files are there.
 from __future__ import annotations
 
 import hashlib
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from xml.etree import ElementTree
 
-from bichal_mod import BichalError
+from bichal_mod import BichalError, version_order
 
 METADATA = "maven-metadata.xml"
 CHECKSUMS = ("md5", "sha1", "sha256", "sha512")
-
-
-def order(version: str) -> list[tuple]:
-    """Sorts as people read versions: 0.3.1.1 < 0.3.2 < 0.4.0-beta < 0.4.0."""
-    parts = [(2, int(part), "") if part.isdigit() else (0, 0, part) for part in re.findall(r"\d+|[a-zA-Z]+", version)]
-    return parts + [(1, 0, "")]  # an end comes after a word and before a number
 
 
 def versions(repository: Path) -> dict[str, set[str]]:
@@ -77,7 +70,7 @@ def index(repository: Path, published: Path | None = None) -> list[str]:
     updated = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     written = []
     for artifact, all_versions in sorted(found.items()):
-        known = sorted(all_versions, key=order)
+        known = sorted(all_versions, key=version_order)
         metadata = repository / artifact / METADATA
         if listed(metadata) == known:
             continue

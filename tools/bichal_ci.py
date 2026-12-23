@@ -3,13 +3,16 @@ mods comes out of their TOML here, so the workflow itself is the same for all.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import subprocess
 import zipfile
 from pathlib import Path
 
+import bichal_vendor
 from bichal_legal import Legal
-from bichal_mod import Mod, BichalError, java_for
+from bichal_mod import BUILD_LOGIC, CATALOG, Mod, BichalError, java_for, read_toml, version_order
 
 # GitHub-hosted runner per native platform (ppc64le/riscv64 have none: such
 # libraries must be prebuilt and committed under natives/).
@@ -26,7 +29,6 @@ RUNNERS = {
 CROSS_COMPILED = {
     "macos-aarch64": "-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64",
 }
-OPERATING_SYSTEMS = ("windows", "linux", "macos")
 
 
 def native_file(lib: str, platform: str) -> str:
@@ -48,7 +50,7 @@ def native_matrix(mod: Mod) -> list[dict]:
         if not spec.get("cmake_dir"):
             continue
         platforms = list(spec.get("platforms", []))
-        common = {"lib": lib, "prepare": spec.get("ci_prepare", ""), "cmake_dir": spec["cmake_dir"], "cmake_args": ""}
+        common = {"lib": lib, "cmake_dir": spec["cmake_dir"], "cmake_args": ""}
         script = spec.get("ci_linux_script", "")
         if script:
             linux = [p for p in platforms if p.startswith("linux-")]
@@ -75,18 +77,16 @@ _SKIPPED_DIRS = {".git", "build", "out", "__pycache__"}
 
 def natives_key(mod: Mod, matrix: list[dict]) -> str:
     """Cache key of everything CI builds from source under [natives.*]: the
-    build matrix and every file of each library's cmake_dir, ci_prepare and
+    build matrix and every file of each library's cmake_dir and
     ci_linux_script. Unchanged sources reuse the previous build."""
-    import hashlib
     digest = hashlib.sha256(NATIVES_CACHE_SALT.encode())
     digest.update(json.dumps(matrix, sort_keys=True).encode())
     # What [vendor.*] fetches is part of what gets built: a new pin or patch is a new key.
-    from bichal_vendor import fingerprint as vendor_fingerprint
-    for spec in sorted(mod.config.get("vendor", {}).items()):
-        digest.update(spec[0].encode() + vendor_fingerprint(mod, spec[1]).encode())
+    for name, spec in sorted(mod.config.get("vendor", {}).items()):
+        digest.update(name.encode() + bichal_vendor.fingerprint(mod, spec).encode())
     roots: set[Path] = set()
     for spec in mod.natives.values():
-        for key in ("cmake_dir", "ci_prepare", "ci_linux_script"):
+        for key in ("cmake_dir", "ci_linux_script"):
             if spec.get(key):
                 roots.add(mod.root / spec[key])
     files: set[Path] = set()
@@ -102,23 +102,57 @@ def natives_key(mod: Mod, matrix: list[dict]) -> str:
     return f"natives-{mod.id}-{digest.hexdigest()[:20]}"
 
 
+def tracked_binaries(mod: Mod) -> list[str]:
+    """Compiled files git tracks. CI builds every [natives.*] library with a cmake_dir from source, and one that
+    is committed would end up in the jar in its place; only a library without a cmake_dir comes from the repository."""
+    listed = subprocess.run(["git", "-C", str(mod.root), "ls-files", "-z"], capture_output=True, text=True)
+    prebuilt = {native_file(lib, p) for lib, spec in mod.natives.items() if not spec.get("cmake_dir")
+                for p in spec.get("platforms", [])}
+    return [f for f in listed.stdout.split("\0")
+            if re.search(r"\.(so|dll|dylib|lib|exp|pdb|a|o|obj|exe)(\.\d+)*$", f) and Path(f).name not in prebuilt]
+
+
+def glibc_errors(mod: Mod, natives: Path) -> list[str]:
+    """The built Linux libraries under `natives` that need a newer glibc than `[natives.<name>] glibc` promises."""
+    errors = []
+    for lib, spec in mod.natives.items():
+        promised = spec.get("glibc")
+        if not promised:
+            continue
+        for library in sorted(natives.glob(f"linux/*/{native_file(lib, 'linux-')}")):
+            # readelf, unlike objdump, reads the libraries of every architecture.
+            wanted = subprocess.run(["readelf", "-W", "--version-info", str(library)],
+                                    capture_output=True, text=True, check=True).stdout
+            needed = max(re.findall(r"GLIBC_(\d+(?:\.\d+)+)", wanted), key=version_order, default="0")
+            if version_order(needed) > version_order(promised):
+                errors.append(f"{library.relative_to(natives)} needs glibc {needed}, and [natives.{lib}] promises {promised}")
+    return errors
+
+
 def cache_key(mod: Mod, versions: list[str]) -> str:
-    """Identifies what the build downloads: Minecraft/NeoForge per version, the
-    ModDevGradle and Stonecutter plugins and the Gradle distribution."""
-    import hashlib
-    parts = [f"{v}={mod.config.get(v, {}).get('neo_version', '')}" for v in sorted(versions)]
-    plugins = mod.config.get("plugins", {})
-    parts += [f"{k}={plugins[k]}" for k in sorted(plugins)]
+    """Identifies what the build downloads: Minecraft, NeoForge, Fabric API and Mod Menu per version, Fabric
+    Loader, the Gradle plugins (the version catalog) and the Gradle distribution."""
+    downloads = ("minecraft_version", "neo_version", "parchment_mappings_version", "fabric_api_version", "modmenu_version")
+    blocks = {v: mod.config.get(v, {}) for v in sorted(versions)}
     wrapper = mod.root / "gradle" / "wrapper" / "gradle-wrapper.properties"
-    if wrapper.is_file():
-        parts.append(wrapper.read_text(encoding="utf-8"))
-    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+    parts = {
+        "versions": {v: {k: block.get(k, "") for k in downloads} for v, block in blocks.items()},
+        "loaders": mod.config.get("stonecutter", {}).get("loaders", []),
+        "fabric": mod.config.get("fabric", {}),
+        "plugins": read_toml(BUILD_LOGIC / CATALOG)["versions"],
+        "gradle": wrapper.read_text(encoding="utf-8") if wrapper.is_file() else "",
+    }
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
 
 GRADLE_JAVA = 25  # the JDK Gradle itself runs on
 
 
 def plan(mod: Mod, requested: str = "") -> dict:
+    committed = tracked_binaries(mod)
+    if committed:
+        raise BichalError(f"compiled files are committed: {', '.join(committed)}. CI builds them from source; "
+                          "remove them with `git rm --cached`")
     versions = mod.stonecutter_versions
     gradle_versions = ""
     if requested.strip():
@@ -129,12 +163,11 @@ def plan(mod: Mod, requested: str = "") -> dict:
         active = mod.config.get("stonecutter", {}).get("vcs_version")
         versions = [v for v in mod.available_versions if v in wanted or v == active]
         gradle_versions = f"-Pstonecutter.versions={','.join(wanted)}"
-    javas = sorted({java_for(mod.config.get(v, {}).get("minecraft_version", v)) for v in versions}, reverse=True)
     # setup-java makes the last one the default JAVA_HOME, Gradle's own JVM, which
     # must be 25 even when only 1.21.x is built (Fabric Loom 1.18, a dependency of
     # the build logic itself, needs it); toolchains still compile each version
     # with its own JDK.
-    javas = sorted(set(javas) | {21, GRADLE_JAVA})
+    javas = sorted({java_for(mod.config.get(v, {}).get("minecraft_version", v)) for v in versions} | {21, GRADLE_JAVA})
     source_deps = [
         {"id": dep_id, "repo": dep["repo"], "versions": ",".join(versions)}
         for dep_id, dep in mod.depends_on.items()
@@ -166,10 +199,10 @@ def plan(mod: Mod, requested: str = "") -> dict:
 
 
 def verify_jars(mod: Mod, libs: Path, strict: bool) -> tuple[list[str], list[str]]:
-    """Checks every collected jar of a build (errors, report lines):
-    the universal jar carries every declared native and the legal files, each
-    per-system jar only its own OS's natives, the java jar none, and every
-    sources jar exists with the legal files."""
+    """Checks every collected jar of a build (errors, report lines): the universal
+    jar carries every declared native and the legal files, each per-system jar the
+    same but only its own OS's natives (the java jar none), and every sources jar
+    exists with the legal files. `strict`: a native the mod can run without counts too."""
     errors, report = [], []
     version_dir = libs / mod.version
     pattern = re.compile(rf"^{re.escape(mod.id)}-{re.escape(mod.version)}\+([^-]+(?:-[^-]+)*?)\.jar$")
@@ -182,43 +215,30 @@ def verify_jars(mod: Mod, libs: Path, strict: bool) -> tuple[list[str], list[str
     legal_entries = ["META-INF/LICENSE", f"META-INF/{legal.code['file']}", f"META-INF/{legal.assets['file']}"]
     if legal.components:
         legal_entries.append("META-INF/NOTICE")
-    platforms = mod.config.get("publish", {}).get("platforms", [])
-    native_oses = {p.split("-", 1)[0] for spec in mod.natives.values() for p in spec.get("platforms", [])}
+    systems = mod.config.get("publish", {}).get("platforms", [])
+    declared = {jar_entry(lib, spec, p): strict or spec.get("required", True)
+                for lib, spec in mod.natives.items() for p in spec.get("platforms", [])}
 
-    def natives_in(names: list[str]) -> set[str]:
-        return {n.split("/")[1] for n in names if n.startswith("natives/") and n.count("/") >= 2}
+    def check(jar: Path, required: list[str], natives: str = "") -> set[str]:
+        """What `jar` has: every `required` entry and, of the natives, only those whose path starts with `natives`."""
+        if not jar.is_file():
+            errors.append(f"missing {jar.name}")
+            return set()
+        with zipfile.ZipFile(jar) as archive:
+            names = {n for n in archive.namelist() if not n.endswith("/")}
+        errors.extend(f"{jar.name} lacks {entry}" for entry in required if entry not in names)
+        foreign = sorted(n for n in names if n.startswith("natives/") and not (natives and n.startswith(natives)))
+        if foreign:
+            errors.append(f"{jar.name} has natives of other systems: {', '.join(foreign)}")
+        return names
 
     for jar in universal:
-        base = jar.with_suffix("")
-        names = zipfile.ZipFile(jar).namelist()
-        for entry in legal_entries:
-            if entry not in names:
-                errors.append(f"{jar.name} lacks {entry}")
-        for lib, spec in mod.natives.items():
-            for p in spec.get("platforms", []):
-                entry = jar_entry(lib, spec, p)
-                if entry not in names and (strict or spec.get("required", True)):
-                    errors.append(f"{jar.name} lacks {entry}")
-        for platform in platforms:
-            sibling = Path(f"{base}-{platform}.jar")
-            if not sibling.is_file():
-                errors.append(f"missing {sibling.name}")
-                continue
-            found = natives_in(zipfile.ZipFile(sibling).namelist())
-            if platform == "java":
-                if found:
-                    errors.append(f"{sibling.name} contains natives: {sorted(found)}")
-                continue
-            foreign = sorted(c for c in found if not c.startswith(f"{platform}-"))
-            if foreign:
-                errors.append(f"{sibling.name} contains other systems' natives: {foreign}")
-            if platform in native_oses and not found:
-                errors.append(f"{sibling.name} has no natives")
-        sources = Path(f"{base}-sources.jar")
-        if not sources.is_file():
-            errors.append(f"missing {sources.name}")
-        elif "META-INF/LICENSE" not in zipfile.ZipFile(sources).namelist():
-            errors.append(f"{sources.name} lacks META-INF/LICENSE")
-        extra = "/".join(platforms + ["sources"])
-        report.append(f"{jar.name}: {len(natives_in(names))} native platforms, legal files, + {extra}")
+        names = check(jar, legal_entries + [e for e, required in declared.items() if required], "natives/")
+        for system in systems:
+            prefix = "" if system == "java" else f"natives/{system}-"
+            check(jar.with_name(f"{jar.stem}-{system}.jar"),
+                  legal_entries + [e for e in declared if prefix and e.startswith(prefix) and e in names], prefix)
+        check(jar.with_name(f"{jar.stem}-sources.jar"), ["META-INF/LICENSE"])
+        natives = sorted({n.split("/")[1] for n in names if n.startswith("natives/")})
+        report.append(f"{jar.name}: {len(natives)} native platforms, legal files, + {'/'.join([*systems, 'sources'])}")
     return errors, report

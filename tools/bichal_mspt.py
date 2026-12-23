@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""`bichal mspt`: how long does a real server tick take with many dropped items?
-Starts a NeoForge dedicated server per configuration (no mods; the given mods
-with Celeris's Java physics kernel; the same with its native kernel through JNI;
-and through FFM), spawns
---items item entities over forced-loaded flat ground and times the server with
+"""How long does a real server tick take with many dropped items? Starts a NeoForge
+dedicated server per configuration (no mods; the given mods with Celeris's Java
+physics kernel; with its native kernel through JNI; through FFM; and with the
+engine a player gets), spawns --items item entities over forced-loaded flat ground and times the server with
 vanilla's `tick sprint`, which runs ticks back to back and reports the average
 milliseconds per tick.
 
@@ -16,7 +15,8 @@ For each item count, every configuration measures
     resting  long after, everything on the ground (vanilla still ticks each item)
 The items are swords: they never stack, so every configuration keeps all of
 them (merging would make the comparison depend on how fast piles collapse).
-Results are printed as a table and written to <work>/mspt.json.
+Results are printed as a table and written to <work>/mspt.json; a configuration
+that could not be measured whole is an error.
 """
 from __future__ import annotations
 
@@ -26,18 +26,21 @@ import re
 import shutil
 import subprocess
 import sys
-from collections import Counter
 import time
+from collections import Counter
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bichal_mod import java_env, java_home  # noqa: E402
-from bichal_join import Server, install_server, put_mods, server_arguments  # noqa: E402
+import bichal_game
+from bichal_game import Server
+from bichal_join import SERVER_PROPERTIES, server_arguments
+from bichal_mod import java_env, java_home
 
 SPRINT = re.compile(r"Sprint completed with ([\d.,]+) ticks per second, or ([\d.,]+) ms per tick")
 GROUND = -60          # top of the default superflat ground (grass at y = -61)
 AREA = 56             # items land in [-AREA, AREA) on x and z, inside the forced chunks
 MARK = "bichal-mspt-mark"
+CLEAR = "kill @e[type=minecraft:item]"
+CALLER_DEPTH = 4      # how many callers of a hot method are shown
 
 
 def configurations(java: int, mods: list[str]) -> list[dict]:
@@ -66,40 +69,40 @@ def summon_lines(count: int, seed: int) -> list[str]:
     return lines
 
 
+class NotMeasured(Exception):
+    """The server did not do what a measurement needs."""
+
+
 class Console:
-    """Commands into the server's stdin; waits for their output in its log."""
+    """Commands into the server's console, waiting for their output in its log."""
 
     def __init__(self, server: Server):
         self.server = server
 
-    def send(self, *commands: str) -> None:
-        for c in commands:
-            self.server.proc.stdin.write(c + "\n")
-        self.server.proc.stdin.flush()
-
-    def wait_for(self, pattern: re.Pattern | str, start: int, timeout: float) -> re.Match | str | None:
+    def ask(self, command: str, answer: re.Pattern, timeout: float) -> re.Match:
+        """Sends `command` and waits for the line of the log that answers it."""
+        seen = len(self.server.lines)
+        self.server.send(command)
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            for line in self.server.lines[start:]:
-                m = pattern.search(line) if isinstance(pattern, re.Pattern) else (line if pattern in line else None)
-                if m:
+        while True:
+            running = self.server.running()
+            lines = self.server.lines[seen:]
+            seen += len(lines)
+            for line in lines:
+                if m := answer.search(line):
                     return m
-            if self.server.proc.poll() is not None:
-                return None
+            if not running or time.monotonic() > deadline:
+                raise NotMeasured(f"`{command}` got no answer: the server " + ("is stuck" if running else "stopped"))
             time.sleep(0.5)
-        return None
 
-    def sync(self, timeout: float = 600) -> bool:
-        """Every command sent so far has run (the console runs them in order)."""
-        start = len(self.server.lines)
-        self.send(f"say {MARK}")
-        return self.wait_for(MARK, start, timeout) is not None
+    def run(self, *commands: str) -> None:
+        """Sends `commands` and waits until all of them have run (the console runs them in order)."""
+        self.server.send(*commands)
+        self.ask(f"say {MARK}", re.compile(MARK), 600)
 
-    def sprint(self, ticks: int) -> float | None:
-        start = len(self.server.lines)
-        self.send(f"tick sprint {ticks}")
-        m = self.wait_for(SPRINT, start, 60 * 30)
-        return float(m.group(2).replace(",", ".")) if m else None
+    def sprint(self, ticks: int) -> float:
+        """Milliseconds per tick over `ticks` ticks run back to back."""
+        return float(self.ask(f"tick sprint {ticks}", SPRINT, 60 * 30).group(2).replace(",", "."))
 
 
 def server_pid() -> str | None:
@@ -137,9 +140,6 @@ def hot_methods(java: int, recording: Path, top: int = 25) -> list[tuple[str, fl
             for m, _ in self_count.most_common(top)]
 
 
-CALLER_DEPTH = 4
-
-
 def short(frame: str) -> str:
     """net.minecraft.world.entity.Entity.move -> Entity.move"""
     return ".".join(frame.split(".")[-2:])
@@ -150,52 +150,46 @@ def measure(config: dict, args, work: Path, base: Path) -> dict:
     root = work / f"server-{name}"
     shutil.rmtree(root, ignore_errors=True)
     shutil.copytree(base, root, symlinks=True)
-    put_mods(root / "mods", config["mods"])
-    with open(root / "user_jvm_args.txt", "a", encoding="utf-8") as f:
-        f.write("\n" + "\n".join(["-Xms4G", "-Xmx4G", *config["jvm"]]) + "\n")
-    env = java_env(args.java)
-    server = Server(root, env, ["bash", "run.sh", "nogui"])
+    bichal_game.put_mods(root / "mods", config["mods"])
+    bichal_game.add_jvm_args(root, "-Xms4G", "-Xmx4G", *config["jvm"])
     result = {"config": config["name"], "runs": []}
-    if not server.start(60 * 10):
-        server.stop()
-        result["error"] = "server did not start: " + " | ".join(server.lines[-8:])
-        return result
-    console = Console(server)
-    try:
-        chunk = AREA // 16 + 1
-        console.send("gamerule doDaylightCycle false", "gamerule doWeatherCycle false",
-                     "gamerule doMobSpawning false", "gamerule randomTickSpeed 0",
-                     f"forceload add {-chunk * 16} {-chunk * 16} {chunk * 16 - 1} {chunk * 16 - 1}")
-        console.sync()
-        console.sprint(200)  # JIT and chunk loading warm-up
-        idle = console.sprint(args.idle_ticks)
-        pid = server_pid() if args.jfr else None
-        if pid:
-            jcmd(args.java, pid, "JFR.start", "name=mspt", "settings=profile")
-        for count in args.items:
-            run = {"items": count, "idle_ms": idle}
-            console.send("kill @e[type=minecraft:item]")
-            console.send(*summon_lines(count, args.seed))
-            console.sync()
-            console.sprint(args.falling_ticks)  # warm-up: the first fall of this batch
-            console.send("kill @e[type=minecraft:item]")
-            console.send(*summon_lines(count, args.seed + 1))
-            console.sync()
-            run["falling_ms"] = console.sprint(args.falling_ticks)
-            run["resting_ms"] = console.sprint(args.resting_ticks)
-            result["runs"].append(run)
-            print(f"  {config['name']}: {run}", flush=True)
-        if pid:
-            recording = root / "mspt.jfr"
-            jcmd(args.java, pid, "JFR.stop", "name=mspt", f"filename={recording}")
-            result["hot"] = hot_methods(args.java, recording)
-        console.send("kill @e[type=minecraft:item]")
-        engine = [line for line in server.lines if "Velox: items simulated" in line or "physics engine" in line.lower()]
-        if engine:
-            result["engine"] = engine[-1].split("]: ", 1)[-1]
-    finally:
-        server.stop()
+    with Server(root, java_env(args.java), ["bash", "run.sh", "nogui"]) as server:
+        try:
+            if not server.start():
+                raise NotMeasured("the server did not start")
+            measure_items(Console(server), args, result)
+        except (NotMeasured, OSError) as e:
+            result["error"] = f"{e}: " + " | ".join(server.lines[-8:])
     return result
+
+
+def measure_items(console: Console, args, result: dict) -> None:
+    """Idle, falling and resting ticks for each item count, into `result`."""
+    server, chunk = console.server, AREA // 16 + 1
+    console.run("gamerule doDaylightCycle false", "gamerule doWeatherCycle false",
+                "gamerule doMobSpawning false", "gamerule randomTickSpeed 0",
+                f"forceload add {-chunk * 16} {-chunk * 16} {chunk * 16 - 1} {chunk * 16 - 1}")
+    console.sprint(200)  # JIT and chunk loading warm-up
+    idle = console.sprint(args.idle_ticks)
+    pid = server_pid() if args.jfr else None
+    if pid:
+        jcmd(args.java, pid, "JFR.start", "name=mspt", "settings=profile")
+    for count in args.items:
+        run = {"items": count, "idle_ms": idle}
+        console.run(CLEAR, *summon_lines(count, args.seed))
+        console.sprint(args.falling_ticks)  # warm-up: the first fall of this batch
+        console.run(CLEAR, *summon_lines(count, args.seed + 1))
+        run["falling_ms"] = console.sprint(args.falling_ticks)
+        run["resting_ms"] = console.sprint(args.resting_ticks)
+        result["runs"].append(run)
+        print(f"  {result['config']}: {run}", flush=True)
+    if pid:
+        recording = server.root / "mspt.jfr"
+        jcmd(args.java, pid, "JFR.stop", "name=mspt", f"filename={recording}")
+        result["hot"] = hot_methods(args.java, recording)
+    engine = [line for line in server.lines if "Velox: items simulated" in line or "physics engine" in line.lower()]
+    if engine:
+        result["engine"] = engine[-1].split("]: ", 1)[-1]
 
 
 def table(results: list[dict], header: str) -> list[str]:
@@ -208,9 +202,8 @@ def table(results: list[dict], header: str) -> list[str]:
                 continue
             cells = []
             for key in ("idle_ms", "falling_ms", "resting_ms"):
-                v = run.get(key)
-                base = vanilla.get(count, {}).get(key)
-                text = "n/a" if v is None else f"{v:.2f} ms"
+                v, base = run[key], vanilla.get(count, {}).get(key)
+                text = f"{v:.2f} ms"
                 if v and base and res is not results[0] and key != "idle_ms":
                     text += f" ({base / v:.1f}× faster)"
                 cells.append(text)
@@ -219,8 +212,7 @@ def table(results: list[dict], header: str) -> list[str]:
         if res.get("hot"):
             out += ["", f"<details><summary>{res['config']}: where the server thread spends its time (JFR)</summary>", "",
                     "| Method | Self | Total | Mostly called from |", "|---|---|---|---|"]
-            out += [f"| `{m}` | {s:.1f}% | {t:.1f}% | {c and f'`{c}`'} |" for m, s, t, *rest in res["hot"]
-                    for c in [rest[0] if rest else ""]]
+            out += [f"| `{m}` | {s:.1f}% | {t:.1f}% | {c and f'`{c}`'} |" for m, s, t, c in res["hot"]]
             out += ["", "</details>"]
     for res in results:
         if res.get("error"):
@@ -239,29 +231,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--resting-ticks", type=int, default=1200)
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--jfr", action="store_true", help="profile the server thread with Java Flight Recorder during the runs")
-    p.add_argument("--work", required=True, type=Path)
-    p.add_argument("--summary", type=Path)
     args = p.parse_args(argv)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    env = java_env(args.java)
-    base = work / "base"
-    if not (base / "run.sh").is_file():
-        install_server(base, args.neoforge, env, work)
-        jvm = base / "user_jvm_args.txt"
-        jvm.write_text("\n".join(l for l in jvm.read_text().splitlines() if not l.startswith("-Xmx")) + "\n")
+    base = work / f"base-{args.neoforge}"
+    if not (base / "eula.txt").is_file():  # the last file written: a complete installation
+        shutil.rmtree(base, ignore_errors=True)
+        bichal_game.install_neoforge_server(base, args.neoforge, java_env(args.java), work)
+        bichal_game.write_server_files(base, SERVER_PROPERTIES)
     results = []
     for config in configurations(args.java, args.mods):
         print(f"{config['name']}", flush=True)
         results.append(measure(config, args, work, base))
     (work / "mspt.json").write_text(json.dumps({"minecraft": args.minecraft, "neoforge": args.neoforge,
-                                                 "java": args.java, "results": results}, indent=1))
+                                                 "java": args.java, "results": results}, indent=1), encoding="utf-8")
     lines = table(results, f"## Server tick time: Minecraft {args.minecraft}, NeoForge {args.neoforge}, Java {args.java}")
     print("\n".join(lines))
     if args.summary:
-        with open(args.summary, "a", encoding="utf-8") as f:
+        with args.summary.open("a", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
-    return 0 if all(not r.get("error") and r["runs"] for r in results) else 1
+    return 1 if any(r.get("error") for r in results) else 0
 
 
 if __name__ == "__main__":

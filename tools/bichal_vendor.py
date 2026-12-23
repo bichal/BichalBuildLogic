@@ -97,8 +97,11 @@ def select(source: Path, spec: dict) -> dict[str, Path]:
         if not matches:
             raise BichalError(f"copy = {pattern!r} matches nothing at {spec['commit'][:12]}; upstream moved?")
         for path in matches:
-            if not any(fnmatch.fnmatch(path.name, s) for s in skip):
-                chosen[path.name] = path
+            if any(fnmatch.fnmatch(path.name, s) for s in skip):
+                continue
+            if chosen.setdefault(path.name, path) != path:
+                raise BichalError(f"copy = {pattern!r}: {path.relative_to(source)} and "
+                                  f"{chosen[path.name].relative_to(source)} would be the same file of {spec['dest']}")
     for source_name, target_name in spec.get("rename", {}).items():
         path = source / source_name
         if not path.is_file():

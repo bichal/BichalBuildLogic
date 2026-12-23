@@ -36,7 +36,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(script, kotlin)
 
     def test_versions_come_from_the_catalog(self):
-        for key in ("stonecutter", "moddev", "loom", "foojay", "gson", "junit"):
+        for key in ("stonecutter", "moddev", "loom", "foojay", "junit"):
             self.assertTrue(catalog_version(key), key)
 
     def test_catalog_versions_are_present(self):

@@ -6,6 +6,7 @@ import textwrap
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import bichal_publish as pp
 
@@ -188,9 +189,13 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.plan["files"][1]["java"], 25)
 
     def test_check_offline(self):
-        self.assertEqual(pp.check_plan(self.plan, online=False), [])
+        self.assertEqual(pp.check_plan(self.plan, sites=[]), [])
+        Path(self.plan["files"][0]["platforms"]["linux"]).unlink()
+        root = self.cfg.root
+        self.assertEqual(pp.check_plan(pp.build_plan(self.cfg, root / "build" / "libs", "v1.2.0"), sites=[]),
+                         ["no linux jar built for 1.21.1"])
         bad = dict(self.plan, tag="v9.9.9")
-        self.assertTrue(any("does not match" in e for e in pp.check_plan(bad, online=False)))
+        self.assertTrue(any("does not match" in e for e in pp.check_plan(bad, sites=[])))
 
     def test_sides(self):
         self.assertEqual(self.plan["mod"]["client_side"], "required")
@@ -260,12 +265,12 @@ class Plan(unittest.TestCase):
     def test_missing_site_token_skips_that_site(self):
         out = Path(self.tmp.name) / "out-real"
         calls = []
-        saved = pp.publish_github, {k: os.environ.pop(k, None) for k in pp.SITE_TOKENS.values()}
-        pp.publish_github = lambda plan, dry, log, out: calls.append("github")
+        saved = pp.TARGETS["github"], {k: os.environ.pop(k, None) for k in pp.SITE_TOKENS.values()}
+        pp.TARGETS["github"] = lambda plan, dry, log, out: calls.append("github")
         try:
             rc = pp.main(["publish", "--mod", self.tmp.name, "--tag", "v1.2.0", "--out", str(out), "--offline"])
         finally:
-            pp.publish_github = saved[0]
+            pp.TARGETS["github"] = saved[0]
             for k, v in saved[1].items():
                 if v is not None:
                     os.environ[k] = v
@@ -276,8 +281,67 @@ class Plan(unittest.TestCase):
         self.assertIn("targets=curseforge", log)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class Modrinth(unittest.TestCase):
+    """Publishing to Modrinth, with the site replaced."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = make_mod(Path(self.tmp.name))
+        self.plan = pp.build_plan(pp.load_config(root), root / "build" / "libs", "v1.2.0")
+        self.existing, self.calls = [], []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def publish(self):
+        def http_json(method, url, token=None, body=None, headers=None):
+            if method == "GET":
+                return self.existing
+            self.calls.append((method, url.rsplit("/", 1)[-1], body))
+
+        def http_multipart(url, fields, files, headers):
+            self.calls.append(("POST", json.loads(fields["data"])["version_number"], None))
+
+        with mock.patch.object(pp, "http_json", http_json), mock.patch.object(pp, "http_multipart", http_multipart), \
+                mock.patch.dict(os.environ, {"MODRINTH_TOKEN": "t"}):
+            pp.publish_modrinth(self.plan, False, lambda line: None, Path(self.tmp.name))
+        return self.calls
+
+    def test_a_retried_release_finishes_unfeaturing(self):
+        def version(number, id_, games, featured=True):
+            return {"version_number": number, "id": id_, "featured": featured, "game_versions": games, "loaders": ["neoforge"]}
+        self.existing = [version("1.2.0-1.21.(0-1)", "new", ["1.21", "1.21.1"]),
+                         version("1.1.0-1.21.1", "old", ["1.21.1"]),
+                         version("1.0.0-1.21.1", "older", ["1.21.1"], featured=False)]
+        self.assertEqual(self.publish(), [("PATCH", "old", {"featured": False}), ("POST", "1.2.0-26.(1-2)", None)])
+
+
+class Errors(unittest.TestCase):
+    def test_a_site_that_does_not_answer(self):
+        for error in (TimeoutError("timed out"), pp.urllib.error.URLError("refused"), pp.http.client.IncompleteRead(b"")):
+            with mock.patch.object(pp.urllib.request, "urlopen", side_effect=error), self.assertRaises(pp.PublishError):
+                pp.http_multipart("https://example.com", {"a": "b"}, {}, {})
+
+    def test_the_log_survives_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            make_mod(Path(tmp))
+
+            def fail(*_):
+                raise pp.PublishError("no")
+
+            with mock.patch.dict(pp.TARGETS, {"github": fail}):
+                rc = pp.main(["publish", "--mod", tmp, "--out", str(out), "--targets", "github", "--offline"])
+            self.assertEqual(rc, 1)
+            self.assertIn("github: no", (out / "publish.log").read_text())
+
+    def test_check_only_asks_the_sites_it_publishes_to(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            make_mod(Path(tmp))
+            with mock.patch.object(pp, "http_json", side_effect=AssertionError("asked a site")):
+                self.assertEqual(pp.main(["check", "--mod", tmp, "--out", f"{tmp}/out", "--targets", "github"]), 0)
+            with self.assertRaises(SystemExit):
+                pp.main(["check", "--mod", tmp, "--out", f"{tmp}/out", "--targets", "modrnth"])
 
 
 class FabricPlan(unittest.TestCase):
@@ -290,7 +354,7 @@ class FabricPlan(unittest.TestCase):
         toml.write_text(toml.read_text().replace('vcs_version = "1.21.1"', 'vcs_version = "1.21.1"\nloaders = ["neoforge", "fabric"]'))
         libs = root / "build" / "libs" / "1.2.0"
         for build in ("1.21.1", "26.1"):
-            for suffix in ("", "-sources", "-windows"):
+            for suffix in ("", "-sources", "-windows", "-linux", "-java"):
                 with zipfile.ZipFile(libs / f"demo-1.2.0+{build}-fabric{suffix}.jar", "w") as z:
                     z.writestr("x.txt", build + suffix)
         self.cfg = pp.load_config(root)
@@ -309,8 +373,13 @@ class FabricPlan(unittest.TestCase):
         self.assertTrue(neo["universal"].endswith("demo-1.2.0+1.21.1.jar"))
         self.assertTrue(fabric["universal"].endswith("demo-1.2.0+1.21.1-fabric.jar"))
         self.assertTrue(fabric["sources"].endswith("demo-1.2.0+1.21.1-fabric-sources.jar"))
-        self.assertEqual(list(fabric["platforms"]), ["windows"])
-        self.assertEqual(pp.check_plan(self.plan, online=False), [])
+        self.assertEqual(list(fabric["platforms"]), ["windows", "linux", "java"])
+        self.assertEqual(pp.check_plan(self.plan, sites=[]), [])
+
+    def test_a_version_without_neoforge(self):
+        toml = self.cfg.root / "mod.stonecutter.properties.toml"
+        toml.write_text(toml.read_text().replace("loaders = [", 'fabric_only = ["26.1"]\nloaders = ['))
+        self.assertEqual([b.name for b in pp.load_config(self.cfg.root).builds], ["1.21.1", "1.21.1-fabric", "26.1-fabric"])
 
     def test_sites_get_the_loader_and_fabric_api(self):
         fabric = next(f for f in self.plan["files"] if f["build"] == "1.21.1-fabric")
@@ -325,3 +394,7 @@ class FabricPlan(unittest.TestCase):
         errors = []
         FakeCurseForge().ids(fabric, self.plan, errors)
         self.assertIn("CurseForge has no modloader version 'Fabric' (1.21.1-fabric)", errors)
+
+
+if __name__ == "__main__":
+    unittest.main()

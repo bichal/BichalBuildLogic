@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
-"""`bichal join`: can a player get into the server? Each scenario starts a NeoForge
-dedicated server with some jars in its mods/, then a game client (a throwaway
-ModDevGradle run, under Xvfb when there is no display) with other jars, which
-joins it through Quick Play. The server log decides: the player joined, or the
-connection was refused (and why).
+"""Can a player get into the server? Each scenario starts a dedicated server with some
+jars in its mods/, then a real game client with other jars, which joins it through
+Quick Play. The server log decides: the player joined, or the connection was refused
+(and why).
 
     python3 tools/bichal_join.py --minecraft 1.21.1 --neoforge 21.1.248 --java 21 \\
-        --scenarios scenarios.json --work build/join [--summary $GITHUB_STEP_SUMMARY]
+        --work build/join --scenarios scenarios.json
+    python3 tools/bichal_join.py ... --suite 1.21.1    (join-test.yml: ours, `suite` below)
 
 scenarios.json is a list of
-    {"name": "...", "server": ["a.jar", ...], "client": ["b.jar", ...], "expect": "join" | "refused",
-     "client_loader": "neoforge" | "vanilla"}
+    {"name": "...", "expect": "join" | "refused",
+     "server_loader": "neoforge" | "fabric" | "vanilla", "server": ["a.jar", ...], "server_log": ["..."],
+     "client_loader": "neoforge" | "fabric" | "vanilla", "client": ["b.jar", ...], "client_log": ["..."]}
 
-A "vanilla" client is plain Minecraft, no NeoForge (ModDevGradle's NeoForm-only
-mode, --neoform <version>); it takes no mods. "server_loader": "vanilla" is
-Mojang's own server jar for --minecraft, also without mods. "server_loader" /
-"client_loader": "fabric" run Fabric Loader (--fabric-loader) with Fabric API
-(--fabric-api) added to the scenario's jars: the server through Fabric's server
-launcher, the client as a Fabric Loom run. "server_log": strings the server log
-must contain (e.g. a mod's startup line), or the scenario fails; "client_log"
-the same for the client.
+"vanilla" is Minecraft and nothing else, without mods: Mojang's own server jar, and a
+client of --neoform. "fabric" is Fabric Loader (--fabric-loader) with Fabric API
+(--fabric-api) added to the scenario's jars. "server_log" and "client_log" are strings
+that log must have (e.g. a mod's startup line), or the scenario fails.
 
 A scenario passes when the outcome is the expected one; "refused" scenarios are
 controls that show the check can fail (e.g. a mod with a required network
@@ -29,355 +26,170 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
-import threading
 import time
-import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bichal_compat import BUILD_LOGIC, NEOFORGE_MAVEN, moddev_version  # noqa: E402
-from bichal_mod import catalog_version, java_env  # noqa: E402
+import bichal_game
+from bichal_game import Client, Server
+from bichal_mod import BichalError, java_env
 
 PORT = 25565
 JOINED = re.compile(r"joined the game|logged in with entity id")
 REFUSED = re.compile(r"lost connection|Disconnecting|disconnect|negotiation|incompatible", re.I)
-
-_SETTINGS = """pluginManagement {
-    repositories {
-        gradlePluginPortal()
-        maven("https://maven.neoforged.net/releases/")
-    }
-}
-rootProject.name = "join-client"
-"""
-
-_BUILD = """plugins { id("net.neoforged.moddev") version "%(moddev)s" }
-java { toolchain { languageVersion = JavaLanguageVersion.of(%(java)d) } }
-neoForge {
-    %(loader)s
-    runs {
-        create("join") {
-            client()
-            gameDirectory = file("run")
-            jvmArguments.add("-Xmx2G")
-            programArguments.addAll("--quickPlayMultiplayer", "localhost:%(port)d")
-        }
-    }
-}
-"""
-
-
-class Server:
-    """A dedicated server in `root` (NeoForge's run.sh, or Mojang's server.jar), its console mirrored to a log and scanned."""
-
-    def __init__(self, root: Path, env: dict, command: list[str]):
-        self.root, self.env, self.command = root, env, command
-        self.lines: list[str] = []
-        self.done = threading.Event()
-        self.proc: subprocess.Popen | None = None
-
-    def start(self, timeout: int) -> bool:
-        self.proc = subprocess.Popen(self.command, cwd=self.root, env=self.env, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        threading.Thread(target=self._read, daemon=True).start()
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if self.done.wait(2):
-                return True
-            if self.proc.poll() is not None:
-                return False  # it stopped before it was up (e.g. a mod refused to load)
-        return False
-
-    def _read(self) -> None:
-        with open(self.root / "join-console.log", "w", encoding="utf-8") as log:
-            for line in self.proc.stdout:
-                log.write(line)
-                log.flush()
-                self.lines.append(line.rstrip())
-                if "Done (" in line and "For help" in line:
-                    self.done.set()
-
-    def stop(self) -> None:
-        if self.proc and self.proc.poll() is None:
-            try:
-                self.proc.stdin.write("stop\n")
-                self.proc.stdin.flush()
-                self.proc.wait(120)
-            except (OSError, subprocess.TimeoutExpired):
-                self.proc.kill()
-
-
-def install_server(root: Path, neoforge: str, env: dict, work: Path) -> None:
-    installer = work / f"neoforge-{neoforge}-installer.jar"
-    if not installer.is_file():
-        urllib.request.urlretrieve(f"{NEOFORGE_MAVEN}/{neoforge}/neoforge-{neoforge}-installer.jar", installer)
-    root.mkdir(parents=True, exist_ok=True)
-    out = subprocess.run(["java", "-jar", str(installer), "--installServer", str(root)],
-                         cwd=root, env=env, capture_output=True, text=True)
-    if out.returncode != 0:
-        raise RuntimeError("NeoForge installer failed:\n" + out.stdout[-2000:] + out.stderr[-2000:])
-    write_server_files(root)
-    with open(root / "user_jvm_args.txt", "a", encoding="utf-8") as f:
-        f.write("\n-Xmx2G\n")
-
-
-VERSION_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
-
-
-def install_vanilla_server(root: Path, minecraft: str, work: Path) -> None:
-    """Mojang's server jar for `minecraft`, from the launcher's version manifest."""
-    jar = work / f"minecraft-server-{minecraft}.jar"
-    if not jar.is_file():
-        with urllib.request.urlopen(VERSION_MANIFEST) as r:
-            versions = json.load(r)["versions"]
-        entry = next((v for v in versions if v["id"] == minecraft), None)
-        if entry is None:
-            raise RuntimeError(f"Minecraft {minecraft} is not in Mojang's version manifest")
-        with urllib.request.urlopen(entry["url"]) as r:
-            server = json.load(r)["downloads"]["server"]["url"]
-        urllib.request.urlretrieve(server, jar)
-    root.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(jar, root / "server.jar")
-    write_server_files(root)
-
-
-FABRIC_META = "https://meta.fabricmc.net/v2/versions"
-FABRIC_MAVEN = "https://maven.fabricmc.net"
-
-
-def fabric_api_jar(version: str, work: Path) -> str:
-    jar = work / f"fabric-api-{version}.jar"
-    if not jar.is_file():
-        urllib.request.urlretrieve(f"{FABRIC_MAVEN}/net/fabricmc/fabric-api/fabric-api/{version}/fabric-api-{version}.jar", jar)
-    return str(jar)
-
-
-def install_fabric_server(root: Path, minecraft: str, loader: str, work: Path) -> None:
-    """Fabric's server launcher for `minecraft` + `loader`: on first start it downloads
-    Mojang's server jar and the loader's libraries, then runs the game."""
-    jar = work / f"fabric-server-{minecraft}-{loader}.jar"
-    if not jar.is_file():
-        with urllib.request.urlopen(f"{FABRIC_META}/installer") as r:
-            installer = next(i["version"] for i in json.load(r) if i.get("stable"))
-        urllib.request.urlretrieve(f"{FABRIC_META}/loader/{minecraft}/{loader}/{installer}/server/jar", jar)
-    root.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(jar, root / "fabric-server-launch.jar")
-    write_server_files(root)
-
-
-def write_server_files(root: Path) -> None:
-    (root / "eula.txt").write_text("eula=true\n")
-    (root / "server.properties").write_text("\n".join([
-        "online-mode=false", "enforce-secure-profile=false", f"server-port={PORT}",
-        "level-type=minecraft\\:flat", "spawn-npcs=false", "spawn-animals=false", "spawn-monsters=false",
-        "generate-structures=false", "view-distance=4", "simulation-distance=4",
-    ]) + "\n")
-
-
-def client_project(root: Path, loader: str, java: int) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    if not (root / "gradlew").is_file():
-        shutil.copy2(BUILD_LOGIC / "gradlew", root / "gradlew")
-        shutil.copytree(BUILD_LOGIC / "gradle", root / "gradle")
-    (root / "settings.gradle.kts").write_text(_SETTINGS)
-    (root / "build.gradle.kts").write_text(_BUILD % {"moddev": moddev_version(), "java": java,
-                                                     "loader": loader, "port": PORT})
-    game = root / "run"
-    (game / "config").mkdir(parents=True, exist_ok=True)
-    # Same as bichal compat's client runs: FML's early window is flaky under Xvfb.
-    (game / "config" / "fml.toml").write_text("earlyWindowControl = false\n")
-    (game / "options.txt").write_text("onboardAccessibility:false\nnarrator:0\npauseOnLostFocus:false\n")
-
-
-_FABRIC_SETTINGS = """pluginManagement {
-    repositories {
-        gradlePluginPortal()
-        maven("https://maven.fabricmc.net/")
-    }
-}
-rootProject.name = "join-client-fabric"
-"""
-
-_FABRIC_BUILD = """plugins { id("%(plugin)s") version "%(loom)s" }
-java { toolchain { languageVersion = JavaLanguageVersion.of(%(java)d) } }
-dependencies {
-    minecraft("com.mojang:minecraft:%(minecraft)s")
-    %(mappings)s
-    %(conf)s("net.fabricmc:fabric-loader:%(loader)s")
-}
-loom {
-    runs {
-        named("client") {
-            runDir("run")
-            vmArg("-Xmx2G")
-            programArgs("--quickPlayMultiplayer", "localhost:%(port)d")
-        }
-    }
-}
-"""
-
-
-def loom_version() -> str:
-    return catalog_version("loom")
-
-
-def fabric_client_project(root: Path, minecraft: str, loader: str, java: int) -> None:
-    """A Loom project whose client run joins localhost; mods go in run/mods (Fabric
-    Loader remaps release jars to the development names at launch)."""
-    root.mkdir(parents=True, exist_ok=True)
-    if not (root / "gradlew").is_file():
-        shutil.copy2(BUILD_LOGIC / "gradlew", root / "gradlew")
-        shutil.copytree(BUILD_LOGIC / "gradle", root / "gradle")
-    unobfuscated = int(minecraft.split(".")[0]) >= 26
-    (root / "settings.gradle.kts").write_text(_FABRIC_SETTINGS)
-    (root / "build.gradle.kts").write_text(_FABRIC_BUILD % {
-        "plugin": "net.fabricmc.fabric-loom" if unobfuscated else "net.fabricmc.fabric-loom-remap",
-        "loom": loom_version(), "java": java, "minecraft": minecraft, "loader": loader, "port": PORT,
-        "mappings": "" if unobfuscated else "mappings(loom.officialMojangMappings())",
-        "conf": "implementation" if unobfuscated else "modImplementation"})
-    game = root / "run"
-    game.mkdir(parents=True, exist_ok=True)
-    (game / "options.txt").write_text("onboardAccessibility:false\nnarrator:0\npauseOnLostFocus:false\n")
-
-
-def put_mods(mods: Path, jars: list[str]) -> None:
-    shutil.rmtree(mods, ignore_errors=True)
-    mods.mkdir(parents=True)
-    for jar in jars:
-        shutil.copy2(jar, mods / Path(jar).name)
-
-
-def start_client(root: Path, log: Path, fabric: bool = False) -> subprocess.Popen:
-    # Fabric Loom 1.18 itself needs Gradle on Java 25.
-    env = java_env(25 if fabric else 21)
-    env.setdefault("SDL_VIDEO_FORCE_EGL", "1")
-    jdks = ",".join(k for k in ("JAVA_HOME_21_X64", "JAVA_HOME_25_X64") if k in os.environ)
-    command = ["bash", "gradlew", "runClient" if fabric else "runJoin", "--no-daemon", "--console=plain", "--no-watch-fs"]
-    if jdks:
-        command.append(f"-Dorg.gradle.java.installations.fromEnv={jdks}")
-    if not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
-        command = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", *command]
-    return subprocess.Popen(command, cwd=root, env=env, stdout=open(log, "w", encoding="utf-8"),
-                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-
-
-CLIENT_FATAL = ("Failed to start FML", "---- Minecraft Crash Report ----", "ModLoadingException",
+CLIENT_FATAL = ("Failed to start FML", bichal_game.CRASH_REPORT, "ModLoadingException",
                 "Incompatible mods found", "Mod resolution failed")
+SERVER_PROPERTIES = [
+    "online-mode=false", "enforce-secure-profile=false", f"server-port={PORT}",
+    "level-type=minecraft\\:flat", "spawn-npcs=false", "spawn-animals=false", "spawn-monsters=false",
+    "generate-structures=false", "view-distance=4", "simulation-distance=4",
+]
+CLIENT_OPTIONS = ["onboardAccessibility:false", "narrator:0", "pauseOnLostFocus:false"]
 
 
-def client_failed(log: Path) -> bool:
-    """The game never got as far as joining: mod loading failed or it crashed."""
-    try:
-        text = log.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    return any(marker in text for marker in CLIENT_FATAL)
+def suite(version: str, checkouts: Path, neoform: str, fabric_api: str, work: Path) -> list[dict]:
+    """What has to hold between our mods and everybody else's games, with the jars the `celeris`, `velox` and
+    `tessera` checkouts in `checkouts` built for `version`.
+
+    The controls use Celeris 0.2.0 alone, whose network channel was required: Velox and Tessera need a later one.
+    """
+    def jar(mod: str, build: str = version) -> str:
+        found = list((checkouts / mod / "build" / "libs").glob(f"*/{mod}-*+{build}.jar"))
+        if len(found) != 1:
+            raise BichalError(f"expected one {mod} jar for {build} in {checkouts / mod}, found {len(found)}")
+        return str(found[0].resolve())
+
+    celeris, velox, tessera = jar("celeris"), jar("velox"), jar("tessera")
+    old = str(bichal_game.download(
+        f"https://bichal.github.io/Celeris/maven/net/bichal/mods/celeris-{version}/0.2.0/celeris-{version}-0.2.0.jar",
+        work / f"celeris-0.2.0+{version}.jar"))
+    scenarios = [
+        {"name": "Velox server, client without mods", "server": [celeris, velox], "expect": "join"},
+        {"name": "server without mods, Tessera client", "client": [celeris, tessera], "expect": "join"},
+        {"name": "vanilla server, Tessera client", "server_loader": "vanilla", "client": [celeris, tessera],
+         "expect": "join"},
+        {"name": "Velox server, Tessera client", "server": [celeris, velox], "client": [celeris, tessera],
+         "expect": "join"},
+        {"name": "control: Celeris 0.2.0 server, client without mods", "server": [old], "expect": "refused"},
+        {"name": "control: server without mods, Celeris 0.2.0 client", "client": [old], "expect": "refused"},
+        {"name": "control: vanilla server, Celeris 0.2.0 client", "server_loader": "vanilla", "client": [old],
+         "expect": "refused"},
+    ]
+    if neoform:
+        scenarios += [
+            {"name": "Velox server, vanilla client", "server": [celeris, velox], "client_loader": "vanilla",
+             "expect": "join"},
+            {"name": "control: Celeris 0.2.0 server, vanilla client", "server": [old], "client_loader": "vanilla",
+             "expect": "refused"},
+        ]
+    if fabric_api:
+        fabric, started = jar("celeris", f"{version}-fabric"), ["Celeris engine working"]
+        on_server = {"server_loader": "fabric", "server": [fabric], "server_log": started}
+        on_client = {"client_loader": "fabric", "client": [fabric], "client_log": started}
+        scenarios += [
+            {"name": "Fabric server with Celeris, Fabric client with Celeris", **on_server, **on_client, "expect": "join"},
+            {"name": "Velox server, Fabric client with Celeris", "server": [celeris, velox], **on_client, "expect": "join"},
+        ]
+        if neoform:
+            scenarios.append({"name": "Fabric server with Celeris, vanilla client", **on_server,
+                              "client_loader": "vanilla", "expect": "join"})
+    return scenarios
 
 
-def kill_tree(proc: subprocess.Popen) -> None:
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+def make_server(s: dict, args, root: Path, work: Path) -> Server:
+    loader, jars, env = s.get("server_loader", "neoforge"), s.get("server", []), java_env(args.java)
+    shutil.rmtree(root, ignore_errors=True)
+    if loader == "vanilla":
+        if jars:
+            raise BichalError("a vanilla server takes no mods")
+        command = bichal_game.install_vanilla_server(root, args.minecraft, work)
+    elif loader == "fabric":
+        command = bichal_game.install_fabric_server(root, args.minecraft, args.fabric_loader, work)
+        bichal_game.put_mods(root / "mods", [*jars, bichal_game.fabric_api_jar(args.fabric_api, work)])
+    else:
+        command = bichal_game.install_neoforge_server(root, args.neoforge, env, work)
+        bichal_game.put_mods(root / "mods", jars)
+    bichal_game.write_server_files(root, SERVER_PROPERTIES)
+    return Server(root, env, command)
+
+
+def make_client(s: dict, args, work: Path) -> Client:
+    """The client of a scenario. One project per loader: it is set up once and joins again with other mods."""
+    loader, jars = s.get("client_loader", "neoforge"), s.get("client", [])
+    root, java = work / f"client-{loader}", args.java
+    start = {"options": CLIENT_OPTIONS, "jvm_args": ["-Xmx2G"],
+             "program_args": ["--quickPlayMultiplayer", f"localhost:{PORT}"]}
+    if loader == "vanilla":
+        if jars:
+            raise BichalError("a vanilla client takes no mods")
+        if not args.neoform:
+            raise BichalError("a vanilla client needs --neoform")
+        client = Client.neoforge(root, args.neoform, java, vanilla=True, **start)
+    elif loader == "fabric":
+        client = Client.fabric(root, args.minecraft, args.fabric_loader, java, **start)
+        jars = [*jars, bichal_game.fabric_api_jar(args.fabric_api, work)]
+    else:
+        client = Client.neoforge(root, args.neoforge, java, **start)
+    bichal_game.put_mods(client.game / "mods", jars)
+    shutil.rmtree(client.game / "logs", ignore_errors=True)
+    return client
+
+
+def outcome_of(line: str) -> str | None:
+    """What a line of the server's log says about the player: "join", "refused" or nothing."""
+    if JOINED.search(line):
+        return "join"
+    return "refused" if re.search(r"/(INFO|WARN|ERROR)\]", line) and REFUSED.search(line) else None
+
+
+def join(server: Server, client: Client, log: Path, timeout: float) -> tuple[str, list[str]]:
+    """Starts `client` against a running `server` and watches the server's log: the outcome and why."""
+    seen = len(server.lines)  # only what happens once the client is on its way
+    with log.open("w", encoding="utf-8") as console:
+        game = subprocess.Popen(client.command(), cwd=client.root, env=client.env(), stdout=console,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            return
-        try:
-            proc.wait(20)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                gone = game.poll() is not None
+                lines = server.lines[seen:]
+                seen += len(lines)  # and not len(server.lines): the reader may have added some since
+                for line in lines:
+                    if outcome := outcome_of(line):
+                        return outcome, [] if outcome == "join" else ["server: " + line.split("]: ", 1)[-1]]
+                if any(marker in bichal_game.read_log(log) for marker in CLIENT_FATAL):
+                    return "client failed to start", []
+                if gone:
+                    return "client exited", []
+                time.sleep(2)
+            return "timeout", []
+        finally:
+            bichal_game.kill_tree(game)
 
 
 def run_scenario(s: dict, args, work: Path) -> tuple[bool, list[str]]:
     name = re.sub(r"[^\w.-]+", "-", s["name"])
-    server_env = java_env(args.java)
-    server_root = work / f"server-{name}"
-    shutil.rmtree(server_root, ignore_errors=True)
-    server_loader = s.get("server_loader", "neoforge")
-    vanilla_server = server_loader == "vanilla"
-    if (server_loader == "fabric" or s.get("client_loader") == "fabric") and not (args.fabric_loader and args.fabric_api):
-        return False, ["Fabric scenarios need --fabric-loader and --fabric-api"]
-    if vanilla_server:
-        if s.get("server"):
-            return False, ["a vanilla server takes no mods"]
-        install_vanilla_server(server_root, args.minecraft, work)
-        command = ["java", "-Xmx2G", "-jar", "server.jar", "nogui"]
-    elif server_loader == "fabric":
-        install_fabric_server(server_root, args.minecraft, args.fabric_loader, work)
-        put_mods(server_root / "mods", [*s.get("server", []), fabric_api_jar(args.fabric_api, work)])
-        command = ["java", "-Xmx2G", "-jar", "fabric-server-launch.jar", "nogui"]
-    else:
-        install_server(server_root, args.neoforge, server_env, work)
-        put_mods(server_root / "mods", s.get("server", []))
-        command = ["bash", "run.sh", "nogui"]
-    client_loader = s.get("client_loader", "neoforge")
-    vanilla = client_loader == "vanilla"
-    fabric_client = client_loader == "fabric"
-    if vanilla and not args.neoform:
-        return False, ["a vanilla client needs --neoform"]
-    if fabric_client:
-        client_root = work / "client-fabric"
-        fabric_client_project(client_root, args.minecraft, args.fabric_loader, args.java)
-        put_mods(client_root / "run" / "mods", [*s.get("client", []), fabric_api_jar(args.fabric_api, work)])
-    else:
-        client_root = work / ("client-vanilla" if vanilla else "client")
-        client_project(client_root, f'neoFormVersion = "{args.neoform}"' if vanilla else f'version = "{args.neoforge}"',
-                       args.java)
-        put_mods(client_root / "run" / "mods", s.get("client", []))
-    shutil.rmtree(client_root / "run" / "logs", ignore_errors=True)
-
-    server = Server(server_root, server_env, command)
-    detail = [("vanilla server;" if vanilla_server else
-               f"{server_loader} server mods: {', '.join(Path(j).name for j in s.get('server', [])) or 'none'};")
-              + (f" vanilla client (NeoForm {args.neoform})" if vanilla else
-                 f" {client_loader} client mods: {', '.join(Path(j).name for j in s.get('client', [])) or 'none'}")]
-    if not server.start(60 * 10):
-        server.stop()
-        return False, detail + ["the server never finished starting", *server.lines[-15:]]
-    client_log = work / f"client-{name}.log"
-    seen = len(server.lines)  # only what happens once the client is on its way
-    client = start_client(client_root, client_log, fabric_client)
-    outcome, deadline = None, time.monotonic() + 60 * args.timeout_minutes
-    try:
-        while outcome is None and time.monotonic() < deadline:
-            time.sleep(2)
-            for line in server.lines[seen:]:
-                if JOINED.search(line):
-                    outcome = "join"
-                elif "/INFO]" in line or "/WARN]" in line or "/ERROR]" in line:
-                    if REFUSED.search(line) and outcome is None:
-                        detail.append("server: " + line.split("]: ", 1)[-1])
-                        outcome = "refused"
-            seen = len(server.lines)
-            if outcome is None and client_failed(client_log):
-                outcome = "client failed to start"
-            if client.poll() is not None and outcome is None:
-                outcome = "client exited"
-    finally:
-        kill_tree(client)
-        server.stop()
-    if outcome is None:
-        outcome = "timeout"
-    if outcome in ("client exited", "client failed to start", "timeout"):
-        tail = client_log.read_text(encoding="utf-8", errors="replace").splitlines()[-25:] if client_log.is_file() else []
-        detail += [f"client: {outcome}", *tail]
+    if "fabric" in (s.get("server_loader"), s.get("client_loader")) and not (args.fabric_loader and args.fabric_api):
+        raise BichalError("Fabric scenarios need --fabric-loader and --fabric-api")
+    detail = [f"{side}: {s.get(f'{side}_loader', 'neoforge')}, mods: "
+              + (", ".join(Path(j).name for j in s.get(side, [])) or "none") for side in ("server", "client")]
+    client, log = make_client(s, args, work), work / f"client-{name}.log"
+    with make_server(s, args, work / f"server-{name}", work) as server:
+        if not server.start():
+            return False, [*detail, "the server never finished starting", *server.lines[-15:]]
+        outcome, why = join(server, client, log, 60 * args.timeout_minutes)
+    detail = [f"outcome: {outcome} (expected {s['expect']})", *detail, *why]
+    if outcome not in ("join", "refused"):
+        detail += bichal_game.read_log(log).splitlines()[-25:]
     ok = outcome == s["expect"]
-    server_text = "\n".join(server.lines)
-    for wanted in s.get("server_log", []):
-        if wanted not in server_text:
-            ok = False
-            detail.append(f"server log lacks: {wanted}")
-    client_text = client_log.read_text(encoding="utf-8", errors="replace") if client_log.is_file() else ""
-    for wanted in s.get("client_log", []):
-        if wanted not in client_text:
-            ok = False
-            detail.append(f"client log lacks: {wanted}")
-    detail.insert(0, f"outcome: {outcome} (expected {s['expect']})")
+    for side, text in (("server", "\n".join(server.lines)), ("client", bichal_game.read_log(log))):
+        for wanted in s.get(f"{side}_log", []):
+            if wanted not in text:
+                ok = False
+                detail.append(f"{side} log lacks: {wanted}")
     return ok, detail
 
 
@@ -387,33 +199,38 @@ def server_arguments(doc: str) -> argparse.ArgumentParser:
     p.add_argument("--minecraft", required=True)
     p.add_argument("--neoforge", required=True)
     p.add_argument("--java", type=int, required=True)
+    p.add_argument("--work", required=True, type=Path)
+    p.add_argument("--summary", type=Path, help="append the results to this file (GitHub step summary)")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     p = server_arguments(__doc__)
-    p.add_argument("--neoform", help="NeoForm version for vanilla clients")
-    p.add_argument("--fabric-loader", help="Fabric Loader version for Fabric scenarios")
-    p.add_argument("--fabric-api", help="Fabric API version for Fabric scenarios")
-    p.add_argument("--scenarios", required=True, type=Path)
-    p.add_argument("--work", required=True, type=Path)
+    p.add_argument("--neoform", default="", help="NeoForm version for vanilla clients")
+    p.add_argument("--fabric-loader", default="", help="Fabric Loader version for Fabric scenarios")
+    p.add_argument("--fabric-api", default="", help="Fabric API version for Fabric scenarios")
+    what = p.add_mutually_exclusive_group(required=True)
+    what.add_argument("--scenarios", type=Path)
+    what.add_argument("--suite", metavar="VERSION", help="our mods' own scenarios, for this build version")
+    p.add_argument("--checkouts", type=Path, default=Path("."), help="with --suite: the directory of the built mods")
     p.add_argument("--timeout-minutes", type=int, default=12, help="per client, from its launch")
-    p.add_argument("--summary", type=Path)
     args = p.parse_args(argv)
-    args.work.mkdir(parents=True, exist_ok=True)
-    scenarios = json.loads(args.scenarios.read_text())
+    work = args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    scenarios = json.loads(args.scenarios.read_text(encoding="utf-8")) if args.scenarios else \
+        suite(args.suite, args.checkouts, args.neoform, args.fabric_api, work)
     ok, summary = True, [f"## Join test: Minecraft {args.minecraft} (NeoForge {args.neoforge})", ""]
     for s in scenarios:
         try:
-            passed, lines = run_scenario(s, args, args.work.resolve())
-        except Exception as e:  # noqa: BLE001 - reported as the scenario's failure
+            passed, lines = run_scenario(s, args, work)
+        except Exception as e:  # noqa: BLE001 - reported as the scenario's failure: the others still run
             passed, lines = False, [f"error: {e}"]
         ok &= passed
         block = [f"{'PASS' if passed else 'FAIL'} {s['name']}", *(f"    {line}" for line in lines)]
         print("\n".join(block), flush=True)
         summary += ["```", *block, "```"]
     if args.summary:
-        with open(args.summary, "a", encoding="utf-8") as f:
+        with args.summary.open("a", encoding="utf-8") as f:
             f.write("\n".join(summary) + "\n")
     return 0 if ok else 1
 

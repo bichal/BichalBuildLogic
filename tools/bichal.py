@@ -11,7 +11,7 @@
   bichal vendor [MOD...] [NAME]    fetch the third-party sources a mod's [vendor.*] pins (CI does it before building natives)
   bichal new DIR --id ID           scaffold a new mod next to bichal-build-logic, then sync it
   bichal release MOD [--push]      tag v<version> (changelog required); CI publishes the tag
-  bichal wiki MOD [--to DIR]       write docs/wiki into a checkout of the mod's GitHub wiki
+  bichal wiki MOD [--to DIR]       write docs/wiki into a checkout of the repository's GitHub wiki
                                    (without --to: only check its links)
   bichal maven-index DIR [--published DIR]
                                    list every version in the index of a static Maven repository
@@ -28,7 +28,8 @@
   bichal versions neoforge [1.21]  NeoForge builds published per Minecraft version (to bump the matrix)
   bichal versions fabric [1.21]    Fabric API per Minecraft version, newest Fabric Loader and Loom
   bichal compat plan|run           check a built jar on the other Minecraft versions it claims
-  bichal ci plan|verify-jars ...   used by .github/workflows/mod-ci.yml
+  bichal ci plan|targets|verify-natives|verify-jars ...
+                                   used by the workflows in .github/workflows
 
 MOD is a path to a mod checkout or a key from mods.toml (celeris, tessera, ...).
 Settings and tokens come from the environment or from .env (in the current
@@ -43,15 +44,19 @@ import re
 import shutil
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "publishing"))
 
 import bichal_ci  # noqa: E402
+import bichal_compat  # noqa: E402
 import bichal_maven  # noqa: E402
+import bichal_publish  # noqa: E402
 import bichal_sync  # noqa: E402
+import bichal_token  # noqa: E402
 import bichal_vendor  # noqa: E402
+import bichal_versions  # noqa: E402
 import bichal_wiki  # noqa: E402
 from bichal_mod import BUILD_LOGIC, DEFAULT_TOKEN, MOD_TOML, BichalError, load_dotenv, load_mod, registry  # noqa: E402
 
@@ -98,6 +103,15 @@ def select_mods(select: str, exclude: str = "") -> list:
         raise BichalError(f"unknown mod(s) {', '.join(unknown)}; mods.toml has {', '.join(sorted(all_keys))}")
     chosen = [m for m in known if not m.ignored] if not keys or keys == ["all"] else [m for m in known if m.key in keys]
     return [m for m in chosen if m.key not in excluded]
+
+
+def write_outputs(values: dict[str, str]) -> None:
+    """Outputs of a GitHub Actions step; nothing outside of one."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            for key, value in values.items():
+                f.write(f"{key}<<__BICHAL__\n{value}\n__BICHAL__\n")
 
 
 def git(root: Path, *args: str, check: bool = True) -> str:
@@ -227,12 +241,13 @@ def cmd_release(args) -> int:
 
 
 def cmd_wiki(args) -> int:
-    root = resolve_mods([args.mod], False)[0]
+    # Any repository with a docs/wiki has one: this one is no mod.
+    root = Path(args.mod) if (Path(args.mod) / "docs" / "wiki").is_dir() else resolve_mods([args.mod], False)[0]
     if not args.to:
-        print(f"{load_mod(root).name}: {len(bichal_wiki.pages(root))} wiki page(s), every link leads somewhere")
+        print(f"{root.resolve().name}: {len(bichal_wiki.pages(root))} wiki page(s), every link leads somewhere")
         return 0
     changed, extra = bichal_wiki.write(root, Path(args.to))
-    print(f"{load_mod(root).name}: {len(changed)} wiki page(s) changed" + (f" ({', '.join(changed)})" if changed else ""))
+    print(f"{root.resolve().name}: {len(changed)} wiki page(s) changed" + (f" ({', '.join(changed)})" if changed else ""))
     if extra:
         print(f"note: only in the wiki, left as they are: {', '.join(extra)}")
     return 0
@@ -278,13 +293,12 @@ def cmd_doctor(args) -> int:
         print(f"{key}: {'set' if os.environ.get(key) else 'not set'}")
     for m in registry():
         print(f"mod {m.key}: {m.path or 'no local checkout'}")
-        ok &= m.path is not None
+        ok &= m.path is not None or m.ignored
     return 0 if ok else 1
 
 
 def cmd_token(args) -> int:
     """Checks each sync token against the mods that use it (mods.toml `token`)."""
-    import bichal_token
     mods = select_mods(args.select, args.exclude)
     names = sorted({m.token for m in mods}) or [DEFAULT_TOKEN]
     lines, warnings, failed = [], [], []
@@ -331,7 +345,7 @@ def cmd_maven_index(args) -> int:
 
 
 def cmd_versions(args) -> int:
-    import bichal_versions as pv
+    pv = bichal_versions
     values = [v.strip() for item in args.values for v in item.split(",") if v.strip()]
     action = args.action
     if action == "neoforge":
@@ -385,17 +399,12 @@ def cmd_versions(args) -> int:
 
 
 def cmd_compat(args) -> int:
-    import bichal_compat
     mod = load_mod(Path(args.mod))
     if args.compat_command == "plan":
-        only = [v.strip() for v in args.versions.split(",") if v.strip()] or None
-        result = bichal_compat.plan_json(mod, only)
-        out = os.environ.get("GITHUB_OUTPUT")
-        if args.github_output and out:
-            with open(out, "a", encoding="utf-8") as f:
-                f.write(f"builds={result}\n")
-                client = (mod.config.get("compat") or {}).get("side") == "client"
-                f.write(f"client={'true' if client else 'false'}\n")
+        result = bichal_compat.plan_json(mod, _keys(args.versions) or None)
+        if args.github_output:
+            client = (mod.config.get("compat") or {}).get("side") == "client"
+            write_outputs({"builds": result, "client": str(client).lower()})
         print(result)
         return 0
     build = json.loads(args.build)
@@ -409,17 +418,23 @@ def cmd_compat(args) -> int:
 
 
 def cmd_ci(args) -> int:
+    if args.ci_command == "targets":
+        result = json.dumps(bichal_versions.targets(_keys(args.versions)))
+        if args.github_output:
+            write_outputs({"targets": result})
+        print(result)
+        return 0
     mod = load_mod(Path(args.mod))
     if args.ci_command == "plan":
         result = bichal_ci.plan(mod, args.versions)
-        out = os.environ.get("GITHUB_OUTPUT")
-        if args.github_output and out:
-            with open(out, "a", encoding="utf-8") as f:
-                for key, value in result.items():
-                    f.write(f"{key}<<__BICHAL__\n{value}\n__BICHAL__\n")
+        if args.github_output:
+            write_outputs(result)
         print(json.dumps(result, indent=2))
         return 0
-    errors, report = bichal_ci.verify_jars(mod, Path(args.libs or mod.root / "build" / "libs"), args.strict)
+    if args.ci_command == "verify-natives":
+        errors, report = bichal_ci.glibc_errors(mod, Path(args.natives or mod.root / "natives")), []
+    else:
+        errors, report = bichal_ci.verify_jars(mod, Path(args.libs or mod.root / "build" / "libs"), args.strict)
     for line in report:
         print(f"ok: {line}")
     for e in errors:
@@ -431,7 +446,6 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     load_dotenv(Path.cwd(), BUILD_LOGIC)
     if argv[:1] == ["publish"]:
-        import bichal_publish
         return bichal_publish.main(argv[1:])
 
     p = argparse.ArgumentParser(prog="bichal", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -481,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--read-only", action="store_true", help="only reading is needed (e.g. to build)")
     s.add_argument("--gate", action="store_true",
                    help="fail only if the token works for no selected repository (CI pre-check)")
-    sub.add_parser("publish", help="release publisher (see publishing/README.md)", add_help=False)
+    sub.add_parser("publish", help="release publisher (see docs/wiki/Publishing.md)", add_help=False)
     s = sub.add_parser("versions", help="Minecraft versions and their local cache")
     s.add_argument("action", nargs="?", default="list",
                    choices=["list", "use", "all", "prefetch", "status", "clean", "neoforge", "fabric"])
@@ -499,12 +513,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--work", default="build/compat", help="run: where servers are installed")
     s.add_argument("--summary", help="run: append the results to this file (GitHub step summary)")
     s = sub.add_parser("ci", help="CI helpers")
-    s.add_argument("ci_command", choices=["plan", "verify-jars"])
+    s.add_argument("ci_command", choices=["plan", "targets", "verify-natives", "verify-jars"])
     s.add_argument("--mod", default=".")
     s.add_argument("--github-output", action="store_true")
-    s.add_argument("--libs")
+    s.add_argument("--natives", help="verify-natives: the directory with <os>/<arch>/ (default: the mod's natives/)")
+    s.add_argument("--libs", help="verify-jars: the directory with <version>/ (default: the mod's build/libs/)")
     s.add_argument("--strict", action="store_true")
-    s.add_argument("--versions", default="", help="plan: build only these versions (may be excluded ones)")
+    s.add_argument("--versions", default="", help="plan: build only these versions (may be excluded ones); targets: which")
     args = p.parse_args(argv)
 
     try:
@@ -519,7 +534,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     except Exception:  # noqa: BLE001 - a crash is an error, never "files differ"
-        import traceback
         traceback.print_exc()
         return 2
 

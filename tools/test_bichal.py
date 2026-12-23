@@ -1,5 +1,6 @@
 """Offline tests for the bichal tool (python3 -m unittest discover -s tools)."""
 import hashlib
+import io
 import json
 import os
 import subprocess
@@ -8,16 +9,18 @@ import textwrap
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import bichal
 import bichal_ci
+import bichal_compat
 import bichal_maven
 import bichal_sync
 import bichal_vendor
 import bichal_versions
 import bichal_wiki
 from bichal_legal import Legal
-from bichal_mod import BUILD_LOGIC, BichalError, load_mod, merge_tables, parse_dotenv
+from bichal_mod import BUILD_LOGIC, BichalError, catalog_version, load_mod, merge_tables, parse_dotenv, version_order
 
 MOD_TOML = textwrap.dedent('''
     [mod]
@@ -31,7 +34,6 @@ MOD_TOML = textwrap.dedent('''
     [natives.demo_native]
     cmake_dir = "native"
     platforms = ["windows-x86_64", "linux-x86_64", "linux-aarch64", "macos-aarch64"]
-    ci_prepare = "native/fetch.sh"
     ci_linux_script = "native/build-linux.sh"
 
     [natives.zstd]
@@ -193,7 +195,7 @@ class Ci(ModFixture):
         self.assertEqual(linux["script"], "native/build-linux.sh")
         self.assertIn("natives/linux/aarch64/libdemo_native.so", linux["outputs"])
         win = next(e for e in matrix if e["key"] == "windows-x86_64")
-        self.assertEqual((win["runner"], win["file"], win["prepare"]), ("windows-latest", "demo_native.dll", "native/fetch.sh"))
+        self.assertEqual((win["runner"], win["file"]), ("windows-latest", "demo_native.dll"))
         self.assertEqual(win["cmake_args"], "")
         # Built on an Intel machine, for the other kind.
         mac = next(e for e in matrix if e["key"] == "macos-aarch64")
@@ -275,6 +277,15 @@ class Ci(ModFixture):
         with self.assertRaises(BichalError):
             bichal_vendor.apply(mod, "lib", spec, force=True)
 
+    def test_vendor_refuses_two_files_with_one_name(self):
+        source = self.root / "upstream"
+        for folder in ("a", "b"):
+            (source / folder).mkdir(parents=True)
+            (source / folder / "same.h").write_text(folder)
+        spec = {"commit": "0" * 40, "dest": "native/vendor/x", "copy": ["*/same.h"]}
+        with self.assertRaisesRegex(BichalError, "same file"):
+            bichal_vendor.select(source, spec)
+
     def test_vendor_changes_the_natives_cache_key(self):
         before = bichal_ci.plan(self.mod)["natives-key"]
         after = bichal_ci.plan(self.vendored_mod())["natives-key"]
@@ -293,7 +304,7 @@ class Ci(ModFixture):
         jar(f"{base}.jar", legal + natives_in_universal)
         jar(f"{base}-sources.jar", ["META-INF/LICENSE"])
         for os_name in ("windows", "linux"):
-            jar(f"{base}-{os_name}.jar", [n for n in natives_in_universal if n.startswith(f"natives/{os_name}-")])
+            jar(f"{base}-{os_name}.jar", legal + [n for n in natives_in_universal if n.startswith(f"natives/{os_name}-")])
         jar(f"{base}-java.jar", legal)
         return self.root / "build" / "libs"
 
@@ -310,6 +321,45 @@ class Ci(ModFixture):
         libs = self.write_jars(["natives/linux-x86_64/libzstd.so.1"])
         errors, _ = bichal_ci.verify_jars(self.mod, libs, strict=True)
         self.assertTrue(any("windows-x86_64/zstd.dll" in e for e in errors))
+
+    def test_verify_jars_looks_inside_the_per_system_jars(self):
+        everything = [bichal_ci.jar_entry(lib, spec, p) for lib, spec in self.mod.natives.items()
+                      for p in spec["platforms"]]
+        base = self.write_jars(everything) / "1.0.0" / "demo-1.0.0+1.21.1"
+        with zipfile.ZipFile(f"{base}-linux.jar", "w") as z:  # the directories are there, the libraries are not
+            for entry in ("META-INF/LICENSE", "META-INF/LICENSE-AGPL", "META-INF/LICENSE-CC", "META-INF/NOTICE",
+                          "natives/", "natives/linux-x86_64/"):
+                z.writestr(entry, "")
+        with zipfile.ZipFile(f"{base}-java.jar", "a") as z:
+            z.writestr("natives/windows-x86_64/zstd.dll", "x")
+        errors, _ = bichal_ci.verify_jars(self.mod, base.parent.parent, strict=False)
+        self.assertIn("demo-1.0.0+1.21.1-linux.jar lacks natives/linux-x86_64/libzstd.so.1", errors)
+        self.assertTrue(any("-java.jar has natives of other systems" in e for e in errors), errors)
+        self.assertFalse(any("-windows.jar" in e for e in errors), errors)
+
+    def test_committed_binaries_are_refused(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        library = self.root / "natives" / "linux" / "x86_64" / "libdemo_native.so"
+        library.parent.mkdir(parents=True)
+        library.write_bytes(b"x")
+        self.assertEqual(bichal_ci.tracked_binaries(self.mod), [])  # there, but not committed
+        subprocess.run(["git", "-C", str(self.root), "add", "-f", "natives"], check=True)
+        self.assertEqual(bichal_ci.tracked_binaries(self.mod), ["natives/linux/x86_64/libdemo_native.so"])
+        with self.assertRaisesRegex(BichalError, "libdemo_native.so"):
+            bichal_ci.plan(self.mod)
+        del self.mod.natives["demo_native"]["cmake_dir"]  # nothing builds it: the repository is where it comes from
+        self.assertEqual(bichal_ci.tracked_binaries(self.mod), [])
+
+    def test_glibc_floor(self):
+        self.mod.natives["zstd"]["glibc"] = "2.14"
+        library = self.root / "natives" / "linux" / "x86_64" / "libzstd.so"
+        library.parent.mkdir(parents=True)
+        library.write_bytes(b"x")
+        listing = "0x0010: Name: GLIBC_2.2.5 Flags: none Version: 3\n0x0020: Name: GLIBC_%s Flags: none Version: 2\n"
+        for needed, errors in (("2.14", []),
+                               ("2.34", ["linux/x86_64/libzstd.so needs glibc 2.34, and [natives.zstd] promises 2.14"])):
+            with mock.patch.object(bichal_ci.subprocess, "run", return_value=mock.Mock(stdout=listing % needed)):
+                self.assertEqual(bichal_ci.glibc_errors(self.mod, self.root / "natives"), errors)
 
 
 class Wiki(ModFixture):
@@ -385,7 +435,7 @@ class MavenIndex(unittest.TestCase):
 
     def test_order(self):
         expected = ["0.3.1.1", "0.3.2", "0.4.0-alpha", "0.4.0-beta.2", "0.4.0-beta.10", "0.4.0", "0.4.0.1", "0.10.0"]
-        self.assertEqual(sorted(reversed(expected), key=bichal_maven.order), expected)
+        self.assertEqual(sorted(reversed(expected), key=version_order), expected)
 
 
 class Selection(unittest.TestCase):
@@ -502,7 +552,6 @@ class Versions(unittest.TestCase):
         self.assertEqual([line.split()[0] for line in table], ["minecraft", "1.21.2", "1.21.10", "26.1"])
 
     def test_compat_plan_and_ranges(self):
-        import bichal_compat
         xml = "".join(f"<version>{v}</version>" for v in ("21.0.167", "21.1.248", "21.4.150", "21.4.158", "21.10.64"))
         releases = bichal_versions.neoforge_releases(xml)
         self.mod.config["1.21.1"]["game_versions"] = ["1.21", "1.21.1", "1.21.4"]
@@ -522,17 +571,38 @@ class Versions(unittest.TestCase):
         self.assertEqual(widened.count('versionRange = "[0,)"'), 2)
         self.assertIn('versionRange = "[0.2.0,)"', widened)
 
-    def test_compat_client_project(self):
-        import bichal_compat
+    def test_a_client_check_needs_a_report(self):
         self.mod.config["compat"] = {"side": "client"}
-        with self.assertRaises(BichalError):  # a client check must write a report
+        with self.assertRaises(BichalError):
             bichal_compat.run_client(self.mod, "1.21.1", {"minecraft": "1.21", "neoforge": "21.0.167", "java": 21},
                                      Path(self.tmp.name))
-        build = bichal_compat._CLIENT_BUILD % {"moddev": bichal_compat.moddev_version(), "java": 21,
-                                               "neoforge": "21.0.167", "jvm_args": 'listOf("-Dx=true")'}
-        self.assertIn('version = "21.0.167"', build)
-        self.assertIn('jvmArguments.addAll(listOf("-Dx=true"))', build)
-        self.assertTrue((bichal_compat.BUILD_LOGIC / "gradlew").is_file())
+
+    def test_compat_reads_the_dependency_at_its_release(self):
+        toml = b'["1.21.10"]\ngame_versions = ["1.21.7", "1.21.10"]\n'
+        dep = {"repo": "bichal/Celeris", "version": "0.4.0"}
+        asked = []
+
+        def urlopen(request, timeout):
+            asked.append(request.full_url.rpartition("/")[2])
+            if "?ref=" in request.full_url and self.unreleased:
+                raise bichal_compat.urllib.error.HTTPError(request.full_url, 404, "", None, None)
+            return io.BytesIO(toml)
+
+        with mock.patch.object(bichal_compat.urllib.request, "urlopen", urlopen):
+            self.unreleased = False
+            self.assertEqual(bichal_compat.dependency_build(dep, "1.21.1", "1.21.7"), "1.21.10")
+            self.assertEqual(bichal_compat.dependency_build(dep, "1.21.1", "1.21.4"), "1.21.1")
+            self.unreleased = True
+            self.assertEqual(bichal_compat.dependency_build(dep, "1.21.1", "1.21.7"), "1.21.10")
+        self.assertEqual(asked, ["mod.stonecutter.properties.toml?ref=v0.4.0"] * 3 + ["mod.stonecutter.properties.toml"])
+
+    def test_targets(self):
+        xml = "".join(f"<version>{v}</version>" for v in ("1.21.1-20240808.1", "1.21.1-20240808.144430", "1.21.10-1"))
+        row = bichal_versions.targets(["1.21.1"], xml)[0]
+        self.assertEqual((row["version"], row["java"], row["neoform"]), ("1.21.1", 21, "1.21.1-20240808.144430"))
+        self.assertTrue(row["neoforge"] and row["fabric_loader"] and row["fabric_api"])
+        with self.assertRaises(BichalError):
+            bichal_versions.targets(["1.20.1"], xml)
 
     def test_matrix_java(self):
         java = {row["version"]: row["java"] for row in bichal_versions.matrix()}
@@ -565,7 +635,7 @@ class Versions(unittest.TestCase):
         used = bichal_versions.matrix()[0]["neoforge"]
         self.neoforge_dir(used)
         stale = self.neoforge_dir("21.1.1")
-        self.assertTrue(bichal_versions.neoforge_cached(used))
+        self.assertEqual(bichal_versions.cached_neoforge_versions(), ["21.1.1", used])
         self.assertEqual(bichal_versions.stale_neoforge(), ["21.1.1"])
         report = bichal_versions.clean(["21.1.1"], dry_run=True)
         self.assertIn("would remove NeoForge 21.1.1 (2.0 KB)", report)
@@ -596,6 +666,9 @@ class Versions(unittest.TestCase):
         a = bichal_ci.cache_key(self.mod, ["1.21.1", "26.1"])
         self.assertEqual(a, bichal_ci.cache_key(self.mod, ["26.1", "1.21.1"]))
         self.assertNotEqual(a, bichal_ci.cache_key(self.mod, ["1.21.1"]))
+        loom = catalog_version("loom")
+        with mock.patch.object(bichal_ci, "read_toml", return_value={"versions": {"loom": loom + ".1"}}):
+            self.assertNotEqual(a, bichal_ci.cache_key(self.mod, ["1.21.1", "26.1"]))
         (self.root / "gradle/wrapper").mkdir(parents=True)
         (self.root / "gradle/wrapper/gradle-wrapper.properties").write_text("distributionUrl=x\n")
         self.assertNotEqual(a, bichal_ci.cache_key(self.mod, ["1.21.1", "26.1"]))
