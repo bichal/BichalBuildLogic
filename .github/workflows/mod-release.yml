@@ -1,6 +1,8 @@
 name: Mod release (reusable)
 
-# Called by mod-ci.yml after it has built a mod's jars. One job,
+# Called by mod-ci.yml after it has built a mod's jars, and by a mod's publish.yml
+# to upload those of an existing GitHub release again (`release-tag`), for a release
+# whose upload to one site failed (a token missing or without permissions). One job,
 # three destinations, all driven by publishing/bichal_publish.py:
 #   GitHub release   universal + per-system + sources jars, SHA256SUMS, changelog
 #   Modrinth         universal jar per Minecraft range, dependencies, featured flags
@@ -10,13 +12,24 @@ name: Mod release (reusable)
 # dry-run (the default) does everything but the uploads and leaves a
 # "release-preview" artifact: the Modrinth page, the CurseForge page, the GitHub
 # release and the upload table, rendered as they would appear. Not public.
+#
+# Re-running is safe for GitHub and Modrinth (existing versions are skipped).
+# CurseForge's API cannot list uploaded files: run it for CurseForge only when that
+# upload failed.
+#
+# The caller's job decides what the token may do: a GitHub release needs
+# `contents: write`, the other two sites `contents: read`.
 on:
   workflow_call:
     inputs:
       jars-artifact:
         description: Artifact holding the collected jars (build/libs/<version>/*.jar)
         type: string
-        required: true
+        default: ""
+      release-tag:
+        description: Instead of jars-artifact, the tag whose GitHub release has the jars
+        type: string
+        default: ""
       dry-run:
         description: Plan, check and preview only
         type: boolean
@@ -51,15 +64,18 @@ on:
 jobs:
   release:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     env:
       PUBLISH: bichal-build-logic/publishing/bichal_publish.py
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ inputs.mod-repository || github.repository }}
+      TARGETS: ${{ inputs.targets }}
+      # The tag released: the pushed one, or none (v<[mod] version>) in dry runs.
+      TAG: ${{ inputs.release-tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
           repository: ${{ inputs.mod-repository || github.repository }}
-          ref: ${{ inputs.mod-ref }}
+          ref: ${{ inputs.release-tag || inputs.mod-ref }}
           token: ${{ inputs.mod-repository && secrets.BICHAL_SYNC_TOKEN || github.token }}
           path: mod
           persist-credentials: false
@@ -68,30 +84,29 @@ jobs:
           repository: bichal/BichalBuildLogic
           ref: ${{ inputs.build-logic-ref || job.workflow_sha }}
           path: bichal-build-logic
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install --quiet markdown-it-py
 
-      - uses: actions/download-artifact@v8
+      - name: Jars this run built
+        if: inputs.release-tag == ''
+        uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.jars-artifact }}
           path: dist
+      - name: Jars of the release
+        if: inputs.release-tag != ''
+        run: gh release download "$TAG" --pattern '*.jar' --dir dist
 
-      # Release tag: the pushed tag, or v<[mod] version> for manual/dry runs.
-      - name: Resolve tag
-        id: tag
-        run: |
-          if [ "${GITHUB_REF_TYPE}" = tag ]; then echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"; fi
-
-      # Offline checks always; online checks (game versions known to each site) when tokens exist.
+      # Offline checks always; whether each target knows the game versions, when it can be asked.
       # A dry run reports problems without failing the build (e.g. main before the changelog exists).
       - name: Plan and check
         continue-on-error: ${{ inputs.dry-run }}
         env:
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
-        run: |
-          python3 "$PUBLISH" check --mod mod --dist dist --out out ${{ steps.tag.outputs.tag && format('--tag {0}', steps.tag.outputs.tag) || '' }}
+        run: python3 "$PUBLISH" check --mod mod --dist dist --out out --targets "$TARGETS" ${TAG:+--tag "$TAG"}
 
       - name: Upload release preview
         if: always()
@@ -106,22 +121,21 @@ jobs:
         env:
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ inputs.mod-repository || github.repository }}
-        run: |
-          python3 "$PUBLISH" publish --mod mod --dist dist --out out --targets "${{ inputs.targets }}" \
-            ${{ steps.tag.outputs.tag && format('--tag {0}', steps.tag.outputs.tag) || '' }} \
-            ${{ inputs.dry-run && '--dry-run' || '' }}
+          DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
+        run: python3 "$PUBLISH" publish --mod mod --dist dist --out out --targets "$TARGETS" ${TAG:+--tag "$TAG"} ${DRY_RUN:+"$DRY_RUN"}
 
       - name: Summary
         if: always()
+        env:
+          TITLE: ${{ inputs.dry-run && 'Release dry run (nothing uploaded)' || 'Release' }}
+          PREVIEW: ${{ inputs.preview-name }}
         run: |
           {
-            echo "## ${{ inputs.dry-run && 'Release dry run (nothing uploaded)' || 'Release' }}"
+            echo "## $TITLE"
             echo
             echo '```'
             cat out/publish.log 2>/dev/null || echo "(no publish log)"
             echo '```'
             echo
-            echo "Rendered pages: download the **${{ inputs.preview-name }}** artifact and open \`preview.html\`."
+            echo "Rendered pages: download the **$PREVIEW** artifact and open \`preview.html\`."
           } >> "$GITHUB_STEP_SUMMARY"

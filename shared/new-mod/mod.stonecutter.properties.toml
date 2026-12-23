@@ -1,7 +1,6 @@
-# {{name}} build configuration. Merged at configuration time with
-# ../bichal-build-logic/common.stonecutter.properties.toml (bichal.settings):
-# any table declared here replaces the common table of the same name.
-# Licenses come from [legal] in the common TOML.
+# {{name}} build configuration, merged with ../bichal-build-logic/common.stonecutter.properties.toml:
+# a table declared here replaces the common one of the same name, and a ["<version>"] block adds to it.
+# Licenses, and what each Minecraft version builds against, come from there.
 
 [mod]
 id = "{{id}}"
@@ -29,10 +28,8 @@ server_side = "required"
 versions = ["1.21.1"]
 vcs_version = "1.21.1"
 
+# What the jar claims to run on; game_versions is what it is published for.
 ["1.21.1"]
-minecraft_version = "1.21.1"
 minecraft_version_range = "[1.21.1,1.21.2)"
-neo_version = "21.1.248"
 neo_version_range = "[21.1,21.2)"
-parchment_mappings_version = "2024.11.17"
 game_versions = ["1.21.1"]

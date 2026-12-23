@@ -1,0 +1,44 @@
+name: Maven repository on GitHub Pages
+description: >
+  Adds what Gradle published to a staging directory to the static Maven
+  repository in maven/ on this repository's gh-pages branch: plain files, which
+  need no server and no token to read. The job needs `contents: write`.
+inputs:
+  staging:
+    description: The staging directory, from the workspace
+    required: true
+runs:
+  using: composite
+  steps:
+    # Gradle's index of versions has the new one only, and would replace the one there.
+    - name: Is there a Maven repository yet
+      id: pages
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        branches=$(gh api "repos/$GITHUB_REPOSITORY/branches" --paginate --jq '.[].name')
+        echo "exists=$(grep -qx gh-pages <<< "$branches" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+    - name: Versions published before
+      if: steps.pages.outputs.exists == 'true'
+      uses: actions/checkout@v7
+      with:
+        ref: gh-pages
+        path: published
+        sparse-checkout: "*.pom"
+        sparse-checkout-cone-mode: false
+        persist-credentials: false
+    - name: List every version in the Maven index
+      shell: bash
+      env:
+        STAGING: ${{ inputs.staging }}
+      run: |
+        mkdir -p published/maven
+        python3 "$GITHUB_ACTION_PATH/../../../tools/bichal.py" maven-index "$STAGING" --published published/maven
+    - name: Publish to gh-pages
+      uses: peaceiris/actions-gh-pages@v4
+      with:
+        github_token: ${{ github.token }}
+        publish_dir: ${{ inputs.staging }}
+        destination_dir: maven
+        keep_files: true

@@ -2,8 +2,8 @@
 #
 #   bichal sync  [MOD|--all]   write them into local checkouts
 #   bichal check [MOD|--all]   list what differs (each mod's CI warns about it too)
-#   .github/workflows/mods.yml pushes them to every repository in mods.toml
-#                              whenever any of them changes here
+#   .github/workflows/mods.yml does either for the repositories in mods.toml:
+#                              a check on every change here, a sync on demand
 #
 # Besides these, every mod gets its legal files (LICENSE, LICENSE-<x>, NOTICE)
 # generated from legal/ and its [legal] table.

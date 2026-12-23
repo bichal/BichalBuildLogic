@@ -7,12 +7,12 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
-    # Runs on every push and PR: this is also what closes the "no CI" gap on its own --
-    # a broken build-logic change gets caught here before it ever reaches a consumer.
+    # On every push and PR: a mod's CI is pinned to a commit of this repository, but its
+    # local builds include whatever is on main.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -33,15 +33,42 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --quiet markdown-it-py
-      - run: python3 -m unittest discover -s tools -v
-      - run: python3 -m unittest discover -s publishing -v
+      - run: python3 -m unittest discover -s tools --verbose --buffer
+      - run: python3 -m unittest discover -s publishing --verbose --buffer
+      - name: Links of docs/wiki
+        run: python3 tools/bichal.py wiki .
+
+  wiki:
+    # The documentation goes out with every push to main that built.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [build, tools-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: publish
+        continue-on-error: true # there is no wiki repository until its first page is made on GitHub
+        uses: ./.github/actions/publish-wiki
+        with:
+          root: "."
+          repository: ${{ github.repository }}
+          token: ${{ github.token }}
+          name: ${{ vars.BICHAL_GIT_NAME || 'bichal' }}
+          email: ${{ vars.BICHAL_GIT_EMAIL || '116367817+bichal@users.noreply.github.com' }}
+      - if: steps.publish.outcome == 'failure'
+        run: echo "::warning::The wiki was not updated. If it has no page yet, create the first one on GitHub (Wiki tab) and run this again."
 
   publish:
     # Only on an actual version tag (v1.0.0, v1.2.3, ...): a plain push to main builds
     # and validates but never publishes, so main can move freely between releases.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, tools-tests]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -50,44 +77,10 @@ jobs:
           java-version: 25
       - run: chmod +x gradlew
 
-      # Strips the leading 'v' from the tag (v1.0.0 -> 1.0.0) so gradle.properties'
-      # `version = "0.0.0-local"` placeholder is only ever used for local/dev builds,
-      # never for anything actually published.
-      - name: Resolve version from tag
-        id: version
-        run: echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      # The tag names the version (v1.0.0 -> 1.0.0); a build without one is 0.0.0-local.
+      - name: Publish plugin markers and jar to build/publish-repo
+        run: ./gradlew publish -PbichalBuildLogicVersion="${GITHUB_REF_NAME#v}"
 
-      - name: Publish plugin markers + jar to build/publish-repo
-        run: ./gradlew publish -PbichalBuildLogicVersion=${{ steps.version.outputs.value }}
-
-      # Gradle's index of versions has the new one only, and would replace the one there.
-      - name: Is there a Maven repository yet
-        id: pages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          branches=$(gh api "repos/$GITHUB_REPOSITORY/branches" --paginate --jq '.[].name')
-          echo "exists=$(grep -qx gh-pages <<< "$branches" && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - name: Versions published before
-        if: steps.pages.outputs.exists == 'true'
-        uses: actions/checkout@v7
+      - uses: ./.github/actions/maven-pages
         with:
-          ref: gh-pages
-          path: published
-          sparse-checkout: "*.pom"
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - name: List every version in the Maven index
-        run: |
-          mkdir -p published/maven
-          python3 tools/bichal.py maven-index build/publish-repo --published published/maven
-
-      # gh-pages serves plain static files -- no server, no auth, no GitHub Packages
-      # token required for consumers, just a URL.
-      - name: Publish static Maven repo to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./build/publish-repo
-          destination_dir: maven
-          keep_files: true
+          staging: build/publish-repo

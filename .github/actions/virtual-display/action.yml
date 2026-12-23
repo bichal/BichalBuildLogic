@@ -1,0 +1,21 @@
+name: Virtual display
+description: >
+  What a game client needs on a runner without a screen: a virtual X server
+  (xvfb-run) and Mesa's llvmpipe, OpenGL 4.5 in software, over GLX and EGL
+  (Minecraft 26.3+ opens its window through SDL3, which uses EGL).
+runs:
+  using: composite
+  steps:
+    # The runner image usually has most of it already: install only what is
+    # missing, and refresh the package index only if that install fails.
+    - shell: bash
+      run: |
+        missing=()
+        for pkg in xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0; do
+          dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed" || missing+=("$pkg")
+        done
+        if [ ${#missing[@]} -gt 0 ]; then
+          echo "Installing ${missing[*]}"
+          sudo apt-get install -y -qq --no-install-recommends "${missing[@]}" > /dev/null ||
+            { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends "${missing[@]}" > /dev/null; }
+        fi

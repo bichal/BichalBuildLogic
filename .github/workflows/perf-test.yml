@@ -2,10 +2,9 @@ name: Server performance
 
 # How long a real server tick takes with thousands of dropped items: builds
 # Celeris (with its native libraries) and Velox for each build version, then
-# tools/bichal_mspt.py times a NeoForge dedicated server with `tick sprint`
-# four ways: no mods, Velox on Celeris's Java kernel, Velox on its native kernel
-# through JNI, and through FFM. Results go to the run summary and the
-# mspt-<version> artifact.
+# tools/bichal_mspt.py times a NeoForge dedicated server with `tick sprint`:
+# without mods, and with Velox on each of Celeris's physics engines. Results go
+# to the run summary and the mspt-<version> artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -35,17 +34,7 @@ jobs:
       - id: plan
         env:
           VERSIONS: ${{ inputs.versions }}
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, os, tomllib
-          common = tomllib.load(open("common.stonecutter.properties.toml", "rb"))
-          targets = []
-          for v in [x.strip() for x in os.environ["VERSIONS"].split(",") if x.strip()]:
-              block = common[v]
-              java = 25 if int(block["minecraft_version"].split(".")[0]) >= 26 else 21
-              targets.append({"version": v, "minecraft": block["minecraft_version"], "neoforge": block["neo_version"], "java": java})
-          print("targets=" + json.dumps(targets))
-          PY
+        run: python3 tools/bichal.py ci targets --versions "$VERSIONS" --github-output
 
   mspt:
     needs: plan
@@ -87,19 +76,22 @@ jobs:
           done
           # publishToMavenLocal: Velox builds against Celeris's current API.
           (cd celeris && chmod +x gradlew && ./gradlew buildAndCollect publishToMavenLocal -Pstonecutter.versions="$VERSION" -Pbichal.loaders=neoforge \
-              -Pbichal.native.build=true $GRADLE_JDKS -x test --no-watch-fs)
-          (cd velox && chmod +x gradlew && ./gradlew buildAndCollect -Pstonecutter.versions="$VERSION" $GRADLE_JDKS -x test --no-watch-fs)
+              -Pbichal.native.build=true "$GRADLE_JDKS" -x test --no-watch-fs)
+          (cd velox && chmod +x gradlew && ./gradlew buildAndCollect -Pstonecutter.versions="$VERSION" "$GRADLE_JDKS" -x test --no-watch-fs)
           ls celeris/build/libs/*/ velox/build/libs/*/
           unzip -l celeris/build/libs/*/celeris-*+"$VERSION".jar | grep -E "natives/linux" || true
 
       - name: Time the server
+        env:
+          TARGET: ${{ toJSON(matrix.target) }}
+          ITEMS: ${{ inputs.items }}
         run: |
           set -euo pipefail
-          celeris=$(ls celeris/build/libs/*/celeris-*+"$VERSION".jar)
-          velox=$(ls velox/build/libs/*/velox-*+"$VERSION".jar)
-          python3 bichal-build-logic/tools/bichal_mspt.py --minecraft "${{ matrix.target.minecraft }}" \
-            --neoforge "${{ matrix.target.neoforge }}" --java "${{ matrix.target.java }}" \
-            --mods "$PWD/$celeris" "$PWD/$velox" --items ${{ inputs.items }} \
+          of() { jq -r ".$1" <<< "$TARGET"; }
+          read -ra items <<< "$ITEMS"
+          python3 bichal-build-logic/tools/bichal_mspt.py --minecraft "$(of minecraft)" \
+            --neoforge "$(of neoforge)" --java "$(of java)" --items "${items[@]}" \
+            --mods celeris/build/libs/*/celeris-*+"$VERSION".jar velox/build/libs/*/velox-*+"$VERSION".jar \
             --work mspt --jfr --summary "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
@@ -109,6 +101,6 @@ jobs:
           path: |
             mspt/mspt.json
             mspt/server-*/logs/
-            mspt/server-*/join-console.log
+            mspt/server-*/server-console.log
             mspt/server-*/mspt.jfr
           if-no-files-found: ignore

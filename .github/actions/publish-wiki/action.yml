@@ -1,0 +1,46 @@
+name: Publish docs/wiki
+description: >
+  Writes a repository's docs/wiki into its GitHub wiki (bichal wiki), as one commit
+  when something changed. GitHub gives a wiki its repository when its first page is
+  made by hand; until then there is nothing to push to. Does nothing without docs/wiki.
+inputs:
+  root:
+    description: The checkout with docs/wiki, from the workspace
+    required: true
+  repository:
+    description: Owner/Repo it belongs to
+    required: true
+  token:
+    description: Pushes to it (Contents, read and write)
+    required: true
+  name:
+    description: Author of the commit
+    required: true
+  email:
+    description: Author's address
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v7
+      if: hashFiles(format('{0}/docs/wiki/*.md', inputs.root)) != ''
+      with:
+        repository: ${{ inputs.repository }}.wiki
+        token: ${{ inputs.token }}
+        path: wiki
+    - shell: bash
+      if: hashFiles(format('{0}/docs/wiki/*.md', inputs.root)) != ''
+      env:
+        ROOT: ${{ inputs.root }}
+        NAME: ${{ inputs.name }}
+        EMAIL: ${{ inputs.email }}
+      run: |
+        python3 "$GITHUB_ACTION_PATH/../../../tools/bichal.py" wiki "$ROOT" --to wiki
+        cd wiki
+        git add -A
+        if git diff --cached --quiet; then
+          echo "The wiki is up to date."
+          exit 0
+        fi
+        git -c user.name="$NAME" -c user.email="$EMAIL" commit -q -m "Update the wiki"
+        git push

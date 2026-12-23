@@ -4,14 +4,17 @@ name: Mod CI (reusable)
 # (each mod's .github/workflows/ci.yml only calls this):
 #
 #   plan     reads the TOML (tools/bichal.py ci plan): native build matrix, JDKs,
-#            dependencies built from source, Maven publishing; warns when the
+#            dependencies built from source, Maven publishing; fails when
+#            compiled files are committed (CI builds them), and warns when the
 #            mod's shared files differ from bichal-build-logic (`bichal check`)
 #   natives  every CMake-backed [natives.<name>] platform, built and self-tested
-#            on its own runner (ci_linux_script: all Linux platforms in one job,
-#            ci_prepare: run first; [vendor.*] sources are fetched before it). Skipped when the
-#            native sources are unchanged since a build cached on main; a
-#            v* tag always builds them afresh.
-#   build    every Minecraft version with tests; universal, per-system and
+#            on its own runner (ci_linux_script: all Linux platforms in one job),
+#            from the pinned [vendor.*] sources; a library that needs a newer
+#            glibc than its `glibc` fails. Skipped when the native sources are
+#            unchanged since a build cached on main; a v* tag always builds
+#            them afresh.
+#   build    every Minecraft version with tests, which must find the native
+#            libraries (bichal.native.strict); universal, per-system and
 #            sources jars, verified (tools/bichal.py ci verify-jars)
 #   maven    v* tags with [publish] maven_pages = true: the mod's static Maven
 #            repository on its gh-pages branch
@@ -85,14 +88,16 @@ jobs:
       gradle-versions: ${{ steps.plan.outputs.gradle-versions }}
       cache-key: ${{ steps.plan.outputs.cache-key }}
     steps:
-      - uses: actions/checkout@v7
+      - &checkout-mod
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.mod-repository || github.repository }}
           ref: ${{ inputs.mod-ref }}
           token: ${{ inputs.mod-repository && secrets.BICHAL_SYNC_TOKEN || github.token }}
           path: mod
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - &checkout-build-logic
+        uses: actions/checkout@v7
         with:
           repository: bichal/BichalBuildLogic
           ref: ${{ inputs.build-logic-ref || job.workflow_sha }}
@@ -147,13 +152,7 @@ jobs:
         shell: bash
         working-directory: mod
     steps:
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ inputs.mod-repository || github.repository }}
-          ref: ${{ inputs.mod-ref }}
-          token: ${{ inputs.mod-repository && secrets.BICHAL_SYNC_TOKEN || github.token }}
-          path: mod
-          persist-credentials: false
+      - *checkout-mod
       # JNI headers for libraries that need them (JAVA_HOME/include).
       - uses: actions/setup-java@v6
         with:
@@ -161,18 +160,9 @@ jobs:
           java-version: "21"
 
       # The pinned third-party sources of [vendor.*] (nothing to do without any).
-      - uses: actions/checkout@v7
-        with:
-          repository: bichal/BichalBuildLogic
-          ref: ${{ inputs.build-logic-ref || job.workflow_sha }}
-          path: bichal-build-logic
-          persist-credentials: false
+      - *checkout-build-logic
       - name: Vendor third-party sources
         run: python3 "../$BICHAL" vendor .
-
-      - name: Prepare (${{ matrix.prepare }})
-        if: matrix.prepare != ''
-        run: bash "${{ matrix.prepare }}"
 
       - name: Build with ${{ matrix.script }}
         if: matrix.script != ''
@@ -218,6 +208,10 @@ jobs:
             ls -l "../out/$f"
           done
 
+      - name: Verify the glibc they need
+        if: runner.os == 'Linux'
+        run: python3 "../$BICHAL" ci verify-natives --mod . --natives ../out/natives
+
       - uses: actions/upload-artifact@v7
         with:
           name: native-${{ needs.plan.outputs.mod-id }}-${{ matrix.lib }}-${{ matrix.key }}
@@ -235,19 +229,8 @@ jobs:
     steps:
       # settings.gradle.kts includeBuild()s ../bichal-build-logic, so the
       # repositories sit side by side under the workspace.
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ inputs.mod-repository || github.repository }}
-          ref: ${{ inputs.mod-ref }}
-          token: ${{ inputs.mod-repository && secrets.BICHAL_SYNC_TOKEN || github.token }}
-          path: mod
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: bichal/BichalBuildLogic
-          ref: ${{ inputs.build-logic-ref || job.workflow_sha }}
-          path: bichal-build-logic
-          persist-credentials: false
+      - *checkout-mod
+      - *checkout-build-logic
 
       - name: JDKs and Gradle caches
         uses: ./bichal-build-logic/.github/actions/gradle-env
@@ -255,42 +238,12 @@ jobs:
           java: ${{ needs.plan.outputs.java }}
           cache-key: ${{ needs.plan.outputs.cache-key }}
 
-      # [depends_on.<id>] ci_build_from_source: that mod's default branch,
-      # published to mavenLocal (which the build resolves first), for
-      # dependencies whose version is not released yet. The token only exists
-      # in the clone step (as an HTTP header, never in a URL or .git/config);
-      # the Gradle builds run without it.
-      - name: Fetch dependencies built from source
+      - name: Dependencies built from source
         if: needs.plan.outputs.source-deps != '[]'
-        env:
-          DEPS: ${{ needs.plan.outputs.source-deps }}
-          TOKEN: ${{ inputs.mod-repository && secrets.BICHAL_SYNC_TOKEN || github.token }}
-        run: |
-          set -euo pipefail
-          TOKEN="$(printf '%s' "$TOKEN" | tr -d '[:space:]')"
-          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          export GIT_CONFIG_VALUE_0
-          echo "$DEPS" | python3 -c 'import json,sys; [print(d["id"], d["repo"]) for d in json.load(sys.stdin)]' |
-          while read -r id repo; do
-            git clone --depth 1 "https://github.com/${repo}.git" "../dep-$id"
-          done
-
-      - name: Build dependencies from source
-        if: needs.plan.outputs.source-deps != '[]'
-        env:
-          DEPS: ${{ needs.plan.outputs.source-deps }}
-        run: |
-          set -euo pipefail
-          echo "$DEPS" | python3 -c 'import json,sys; [print(d["id"], d["repo"], d["versions"]) for d in json.load(sys.stdin)]' |
-          while read -r id repo versions; do
-            echo "::group::$repo -> mavenLocal ($versions)"
-            # With its native libraries for this runner (CMake): a dependency's tests
-            # may need them (Velox's parity check requires Celeris's native kernel).
-            (cd "../dep-$id" && chmod +x gradlew && ./gradlew publishToMavenLocal -Pstonecutter.versions="$versions" \
-                -Pbichal.native.build=true $GRADLE_JDKS -x test --no-watch-fs --stacktrace)
-            echo "::endgroup::"
-          done
+        uses: ./bichal-build-logic/.github/actions/source-dependencies
+        with:
+          dependencies: ${{ needs.plan.outputs.source-deps }}
+          token: ${{ inputs.mod-repository && secrets.BICHAL_SYNC_TOKEN || github.token }}
 
       - name: Restore cached native builds
         if: needs.plan.outputs.natives-cached == 'true'
@@ -317,24 +270,12 @@ jobs:
         if: needs.plan.outputs.has-natives == 'true'
         run: cp -R ../native-out/. .
 
-      # [ci] display = true: game clients (self-tests) need a screen and OpenGL:
-      # a virtual X server, and Mesa's llvmpipe (OpenGL 4.5 in software).
-      # The runner image usually has all of it already: install only what is
-      # missing, and refresh the package index only if that install fails.
+      # [ci] display = true: the tasks start game clients (self-tests).
       - name: Virtual display
         if: needs.plan.outputs.display == 'true'
-        run: |
-          missing=()
-          for pkg in xvfb libgl1-mesa-dri libglx-mesa0; do
-            dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "ok installed" || missing+=("$pkg")
-          done
-          if [ ${#missing[@]} -gt 0 ]; then
-            echo "Installing ${missing[*]}"
-            sudo apt-get install -y -qq --no-install-recommends "${missing[@]}" > /dev/null ||
-              { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends "${missing[@]}" > /dev/null; }
-          fi
+        uses: ./bichal-build-logic/.github/actions/virtual-display
 
-      # verify-jni-symbols.sh reads Mach-O natives (.dylib) with llvm-nm and PE
+      # The JNI symbol check (jni_classes) reads Mach-O natives (.dylib) with llvm-nm and PE
       # natives (.dll) with llvm-readobj; the runner image ships neither. Install
       # LLVM only when such a library is staged and a tool is missing.
       - name: LLVM tools for Mach-O and PE natives
@@ -345,15 +286,6 @@ jobs:
             sudo apt-get install -y -qq --no-install-recommends llvm > /dev/null ||
               { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends llvm > /dev/null; }
           fi
-
-      # Maven Central and maven.fabricmc.net are sometimes slow: the default socket
-      # timeout failed a dependency download (mercury) that succeeds on a retry.
-      - name: Gradle network timeouts
-        run: |
-          mkdir -p "$HOME/.gradle"
-          printf '%s\n' \
-            'systemProp.org.gradle.internal.http.connectionTimeout=180000' \
-            'systemProp.org.gradle.internal.http.socketTimeout=180000' >> "$HOME/.gradle/gradle.properties"
 
       - name: Gradle ${{ needs.plan.outputs.gradle-tasks }}
         env:
@@ -366,7 +298,8 @@ jobs:
           wrap=()
           if [ "$DISPLAY_NEEDED" = true ]; then wrap=(xvfb-run -a -s "-screen 0 1280x720x24"); fi
           # --continue: every version builds and reports, not just the first to fail.
-          "${wrap[@]}" ./gradlew $TASKS -Pbichal.native.strict=$STRICT $VERSIONS $GRADLE_JDKS --continue --no-watch-fs --stacktrace
+          # shellcheck disable=SC2086  # TASKS is a list, and VERSIONS may be empty
+          "${wrap[@]}" ./gradlew $TASKS $VERSIONS -Pbichal.native.strict="$STRICT" "$GRADLE_JDKS" --continue --no-watch-fs --stacktrace
 
       # Universal jar: every declared native and the legal files; per-system
       # jars: only their OS's natives (java: none); sources jar present.
@@ -390,16 +323,8 @@ jobs:
       run:
         working-directory: mod
     steps:
-      - uses: actions/checkout@v7
-        with:
-          path: mod
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: bichal/BichalBuildLogic
-          ref: ${{ inputs.build-logic-ref || job.workflow_sha }}
-          path: bichal-build-logic
-          persist-credentials: false
+      - *checkout-mod
+      - *checkout-build-logic
       - name: JDKs and Gradle caches
         uses: ./bichal-build-logic/.github/actions/gradle-env
         with:
@@ -416,43 +341,22 @@ jobs:
       # Refuse to publish if the tag disagrees with [mod] version, so v0.2.0
       # can never ship 0.1.0 artifacts.
       - name: Check tag matches mod version
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          [ "v${{ needs.plan.outputs.version }}" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME != mod version ${{ needs.plan.outputs.version }}"; exit 1; }
+          [ "v$VERSION" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME != mod version $VERSION"; exit 1; }
 
       - name: Publish every version to the staging Maven tree
+        env:
+          STRICT: ${{ needs.plan.outputs.strict-natives }}
         run: |
           chmod +x ./gradlew
-          ./gradlew publishAllPublicationsToGitHubPagesRepository -Pbichal.native.strict=${{ needs.plan.outputs.strict-natives }} $GRADLE_JDKS --no-watch-fs --stacktrace
+          ./gradlew publishAllPublicationsToGitHubPagesRepository -Pbichal.native.strict="$STRICT" "$GRADLE_JDKS" --no-watch-fs --stacktrace
 
-      # Gradle's index of versions has the new one only, and would replace the one there.
-      - name: Is there a Maven repository yet
-        id: pages
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          branches=$(gh api "repos/$GITHUB_REPOSITORY/branches" --paginate --jq '.[].name')
-          echo "exists=$(grep -qx gh-pages <<< "$branches" && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - name: Versions published before
-        if: steps.pages.outputs.exists == 'true'
-        uses: actions/checkout@v7
+      - name: Publish the staging Maven tree to GitHub Pages
+        uses: ./bichal-build-logic/.github/actions/maven-pages
         with:
-          ref: gh-pages
-          path: published
-          sparse-checkout: "*.pom"
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - name: List every version in the Maven index
-        run: |
-          mkdir -p ../published/maven
-          python3 ../bichal-build-logic/tools/bichal.py maven-index build/publish-repo --published ../published/maven
-
-      - name: Publish static Maven repo to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ github.token }}
-          publish_dir: ./mod/build/publish-repo
-          destination_dir: maven
-          keep_files: true
+          staging: mod/build/publish-repo
 
   release:
     needs: [plan, build, maven]

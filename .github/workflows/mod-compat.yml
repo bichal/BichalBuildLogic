@@ -37,13 +37,15 @@ jobs:
       source-deps: ${{ steps.ci.outputs.source-deps }}
       cache-key: ${{ steps.ci.outputs.cache-key }}
     steps:
-      - uses: actions/checkout@v7
+      - &checkout-mod
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.mod-repository }}
           token: ${{ secrets.BICHAL_SYNC_TOKEN || github.token }}
           path: mod
           persist-credentials: false
-      - uses: actions/checkout@v7
+      - &checkout-build-logic
+        uses: actions/checkout@v7
         with:
           repository: bichal/BichalBuildLogic
           ref: ${{ inputs.build-logic-ref }}
@@ -69,18 +71,8 @@ jobs:
       run:
         working-directory: mod
     steps:
-      - uses: actions/checkout@v7
-        with:
-          repository: ${{ inputs.mod-repository }}
-          token: ${{ secrets.BICHAL_SYNC_TOKEN || github.token }}
-          path: mod
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: bichal/BichalBuildLogic
-          ref: ${{ inputs.build-logic-ref }}
-          path: bichal-build-logic
-          persist-credentials: false
+      - *checkout-mod
+      - *checkout-build-logic
       - name: JDKs and Gradle caches
         uses: ./bichal-build-logic/.github/actions/gradle-env
         with:
@@ -88,35 +80,25 @@ jobs:
 
       - name: Dependencies built from source
         if: needs.plan.outputs.source-deps != '[]'
-        env:
-          DEPS: ${{ needs.plan.outputs.source-deps }}
-          TOKEN: ${{ secrets.BICHAL_SYNC_TOKEN || github.token }}
-          VERSION: ${{ matrix.build.version }}
-        run: |
-          set -euo pipefail
-          TOKEN="$(printf '%s' "$TOKEN" | tr -d '[:space:]')"
-          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
-          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
-          export GIT_CONFIG_VALUE_0
-          echo "$DEPS" | python3 -c 'import json,sys; [print(d["id"], d["repo"]) for d in json.load(sys.stdin)]' |
-          while read -r id repo; do
-            git clone --depth 1 "https://github.com/${repo}.git" "../dep-$id"
-            (cd "../dep-$id" && chmod +x gradlew && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-              ./gradlew publishToMavenLocal -Pstonecutter.versions="$VERSION" $GRADLE_JDKS -x test --no-watch-fs)
-          done
+        uses: ./bichal-build-logic/.github/actions/source-dependencies
+        with:
+          dependencies: ${{ needs.plan.outputs.source-deps }}
+          versions: ${{ matrix.build.version }}
+          token: ${{ secrets.BICHAL_SYNC_TOKEN || github.token }}
 
+      # With this runner's native libraries, which are not in the repository: the
+      # jar that is checked behaves like the released one.
       - name: Build the ${{ matrix.build.version }} jar
         env:
           VERSION: ${{ matrix.build.version }}
         run: |
+          python3 "../$BICHAL" vendor .
           chmod +x ./gradlew
-          ./gradlew buildAndCollect -Pstonecutter.versions="$VERSION" $GRADLE_JDKS -x test --no-watch-fs
+          ./gradlew buildAndCollect -Pstonecutter.versions="$VERSION" -Pbichal.native.build=true "$GRADLE_JDKS" -x test --no-watch-fs
 
       - name: Virtual display
         if: needs.plan.outputs.client == 'true'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 mesa-utils > /dev/null
+        uses: ./bichal-build-logic/.github/actions/virtual-display
 
       - name: Run it on every version it claims
         env:
@@ -130,10 +112,11 @@ jobs:
           name: compat-${{ matrix.build.version }}-logs
           path: |
             mod/build/compat/server-*/logs/
-            mod/build/compat/server-*/compat-console.log
+            mod/build/compat/server-*/server-console.log
+            mod/build/compat/server-*/crash-reports/
             mod/build/compat/server-*/*.txt
             mod/build/compat/client-*/run/logs/
-            mod/build/compat/client-*/run/compat-console.log
+            mod/build/compat/client-*/run/client-console.log
             mod/build/compat/client-*/run/*.txt
             mod/build/compat/client-*/run/crash-reports/
           if-no-files-found: ignore

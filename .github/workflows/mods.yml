@@ -6,7 +6,7 @@ name: Mods
 #                    change: check only (report what differs, write nothing)
 #   manual run       action:
 #                      check    report what differs, change nothing
-#                      sync     as on push
+#                      sync     write the shared files and push them to the mod's main
 #                      build    run each mod's full CI here, against this
 #                               build-logic commit, as a dry run (nothing published)
 #                      compat   run each mod's jars on the other Minecraft versions
@@ -18,12 +18,12 @@ name: Mods
 #                      token    check BICHAL_SYNC_TOKEN against every mod: valid,
 #                               repositories visible, fetch and push allowed
 #
-# Sync is a manual run: choose the mods with `mods` (comma-separated keys, default all)
-# and leave some out with `exclude` (wins over mods), e.g. mods=celeris,tessera, action=sync.
+# Choose the mods with `mods` (comma-separated keys, default all) and leave some out with
+# `exclude` (wins over mods), e.g. action=sync, mods=celeris,tessera.
 # Needs the BICHAL_SYNC_TOKEN secret (and PANZER_SYNC_TOKEN for a mod whose
 # `token` in mods.toml says so): a fine-grained token with Contents and
 # Workflows read/write on the mod repositories (see .env.example). Without it,
-# pushes become checks. Commits are authored by vars.BICHAL_GIT_NAME /
+# sync, release and wiki only check. Commits are authored by vars.BICHAL_GIT_NAME /
 # vars.BICHAL_GIT_EMAIL (default: the bichal GitHub noreply address; GitHub
 # refuses a private email address in a push).
 on:
@@ -74,7 +74,7 @@ jobs:
       - uses: actions/checkout@v7
       - id: mods
         env:
-          ACTION: ${{ inputs.action || (github.event_name == 'push' && 'check' || 'sync') }}
+          ACTION: ${{ inputs.action || 'check' }}
           SELECT: ${{ inputs.mods || 'all' }}
           EXCLUDE: ${{ inputs.exclude }}
         run: |
@@ -105,7 +105,7 @@ jobs:
           SELECT: ${{ inputs.mods || 'all' }}
           EXCLUDE: ${{ inputs.exclude }}
           READ_ONLY: ${{ (steps.mods.outputs.action == 'build' || steps.mods.outputs.action == 'compat') && '--read-only' || '' }}
-        run: python3 tools/bichal.py token-check --gate --select "$SELECT" --exclude "$EXCLUDE" $READ_ONLY --summary "$GITHUB_STEP_SUMMARY"
+        run: python3 tools/bichal.py token-check --gate --select "$SELECT" --exclude "$EXCLUDE" ${READ_ONLY:+"$READ_ONLY"} --summary "$GITHUB_STEP_SUMMARY"
 
   sync:
     needs: plan
@@ -164,7 +164,7 @@ jobs:
       - name: Commit and push to main
         if: steps.checkout.outcome == 'success' && needs.plan.outputs.action == 'sync' && steps.sync.outputs.changed == 'true'
         working-directory: mod
-        env:
+        env: &committer
           NAME: ${{ vars.BICHAL_GIT_NAME || 'bichal' }}
           EMAIL: ${{ vars.BICHAL_GIT_EMAIL || '116367817+bichal@users.noreply.github.com' }}
         run: |
@@ -202,7 +202,7 @@ jobs:
       dry-run: ${{ 'true' }}
       versions: ${{ inputs.versions }}
     secrets:
-      BICHAL_SYNC_TOKEN: ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN }}
+      BICHAL_SYNC_TOKEN: &mod-token ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN }}
     permissions:
       contents: write
 
@@ -219,7 +219,7 @@ jobs:
       build-logic-ref: ${{ github.sha }}
       versions: ${{ inputs.versions }}
     secrets:
-      BICHAL_SYNC_TOKEN: ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN }}
+      BICHAL_SYNC_TOKEN: *mod-token
 
   release:
     needs: plan
@@ -237,19 +237,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: ${{ matrix.mod.repo }}
-          token: ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN }}
+          token: *mod-token
           fetch-depth: 0
           path: mod
       - name: Tag v<version>
-        env:
-          NAME: ${{ vars.BICHAL_GIT_NAME || 'bichal' }}
-          EMAIL: ${{ vars.BICHAL_GIT_EMAIL || '116367817+bichal@users.noreply.github.com' }}
+        env: *committer
         run: |
           git -C mod config user.name "$NAME"
           git -C mod config user.email "$EMAIL"
           python3 bichal-build-logic/tools/bichal.py release mod --push
 
-  # GitHub gives a wiki its repository when its first page is made by hand; until then there is nothing to push to.
   wiki:
     needs: [plan, release]
     if: >-
@@ -268,27 +265,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: ${{ matrix.mod.repo }}
-          token: ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN }}
+          token: *mod-token
           path: mod
           persist-credentials: false
-      - uses: actions/checkout@v7
-        if: hashFiles('mod/docs/wiki/*.md') != ''
+      - uses: ./bichal-build-logic/.github/actions/publish-wiki
         with:
-          repository: ${{ matrix.mod.repo }}.wiki
-          token: ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN }}
-          path: wiki
-      - name: Publish docs/wiki
-        if: hashFiles('mod/docs/wiki/*.md') != ''
-        env:
-          NAME: ${{ vars.BICHAL_GIT_NAME || 'bichal' }}
-          EMAIL: ${{ vars.BICHAL_GIT_EMAIL || '116367817+bichal@users.noreply.github.com' }}
-        run: |
-          python3 bichal-build-logic/tools/bichal.py wiki mod --to wiki
-          cd wiki
-          git add -A
-          if git diff --cached --quiet; then
-            echo "The wiki is up to date."
-            exit 0
-          fi
-          git -c user.name="$NAME" -c user.email="$EMAIL" commit -q -m "Update the wiki"
-          git push
+          root: mod
+          repository: ${{ matrix.mod.repo }}
+          token: *mod-token
+          name: ${{ vars.BICHAL_GIT_NAME || 'bichal' }}
+          email: ${{ vars.BICHAL_GIT_EMAIL || '116367817+bichal@users.noreply.github.com' }}

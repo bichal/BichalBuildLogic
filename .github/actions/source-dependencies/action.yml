@@ -1,0 +1,50 @@
+name: Dependencies built from source
+description: >
+  [depends_on.<id>] ci_build_from_source: the default branch of each of those mods,
+  published to mavenLocal (which the build resolves first), for dependencies whose
+  version is not released yet. They are cloned next to the mod, as dep-<id>, and
+  need gradle-env first (GRADLE_JDKS).
+inputs:
+  dependencies:
+    description: "`bichal ci plan`'s source-deps: a JSON list of {id, repo, versions}"
+    required: true
+  versions:
+    description: Build only these Minecraft versions of them (default the versions the plan names)
+    default: ""
+  token:
+    description: Reads their repositories
+    required: true
+runs:
+  using: composite
+  steps:
+    # The token only exists in this step, as an HTTP header: never in a URL or
+    # .git/config, and the Gradle builds run without it.
+    - name: Fetch them
+      shell: bash
+      env:
+        DEPS: ${{ inputs.dependencies }}
+        TOKEN: ${{ inputs.token }}
+      run: |
+        TOKEN="$(printf '%s' "$TOKEN" | tr -d '[:space:]')"
+        export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+        GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+        export GIT_CONFIG_VALUE_0
+        jq -r '.[] | "\(.id) \(.repo)"' <<< "$DEPS" | while read -r id repo; do
+          git clone --depth 1 "https://github.com/$repo.git" "dep-$id"
+        done
+    # With the native libraries for this runner (CMake): a mod's tests may need them
+    # (Velox's parity check requires Celeris's native kernel).
+    - name: Publish them to mavenLocal
+      shell: bash
+      env:
+        DEPS: ${{ inputs.dependencies }}
+        VERSIONS: ${{ inputs.versions }}
+      run: |
+        jq -r '.[] | "\(.id) \(.repo) \(.versions)"' <<< "$DEPS" | while read -r id repo versions; do
+          versions="${VERSIONS:-$versions}"
+          echo "::group::$repo -> mavenLocal ($versions)"
+          (cd "dep-$id" && python3 "$GITHUB_ACTION_PATH/../../../tools/bichal.py" vendor . && chmod +x gradlew &&
+            ./gradlew publishToMavenLocal -Pstonecutter.versions="$versions" -Pbichal.native.build=true \
+              "$GRADLE_JDKS" -x test --no-watch-fs --stacktrace < /dev/null)
+          echo "::endgroup::"
+        done

@@ -1,7 +1,7 @@
 name: Gradle environment
 description: >
   The JDKs a mod build needs (Zulu, newest last so it runs Gradle), GRADLE_JDKS
-  naming them to Gradle's toolchain resolver, and the Gradle caches. Used from a
+  naming them to Gradle's toolchain resolver, patient downloads and the Gradle caches. Used from a
   checkout of this repository (uses: ./bichal-build-logic/.github/actions/gradle-env),
   so every workflow gets it at the same build-logic ref.
 inputs:
@@ -34,6 +34,12 @@ runs:
       env:
         JAVAS: ${{ inputs.java }}
       run: echo "GRADLE_JDKS=-Dorg.gradle.java.installations.fromEnv=$(printf '%s\n' $JAVAS | sed 's/.*/JAVA_HOME_&_X64/' | paste -sd, -)" >> "$GITHUB_ENV"
+    # Maven Central and maven.fabricmc.net are sometimes slow: the default socket
+    # timeout failed a dependency download (mercury) that succeeds on a retry.
+    - shell: bash
+      run: |
+        mkdir -p "$HOME/.gradle"
+        printf 'systemProp.org.gradle.internal.http.%sTimeout=180000\n' connection socket >> "$HOME/.gradle/gradle.properties"
     # Downloads (Minecraft/NeoForge per version through ModDevGradle's
     # neoformruntime, Loom's Minecraft jars, dependencies, the wrapper's
     # distribution): fetched again only when versions or plugins change.
