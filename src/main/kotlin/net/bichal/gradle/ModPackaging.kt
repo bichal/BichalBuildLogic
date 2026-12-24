@@ -40,6 +40,7 @@ object ModPackaging {
             TomlBlockReader.find(tables, "mod")?.entries?.forEach { (key, value) -> put("mod_$key", value) }
             images(project, tables).forEach { (key, image) -> put("mod_$key", image.jarPath) }
             put("mod_version", props.modVersion)
+            trialWarning(props.modVersion, tables)?.let { put("mod_description", "$it ${get("mod_description").orEmpty()}".trim()) }
             val license = TomlBlockReader.find(tables, "legal")?.entries?.get("code")
                 ?: TomlBlockReader.find(tables, "mod")?.entries?.get("license")
                 ?: throw GradleException("[bichal] Declare the code license as [legal] code (SPDX id).")
@@ -67,6 +68,14 @@ object ModPackaging {
                 put("fabric_api_version", props.fabricApiVersion)
             }
         }
+
+    /** What the description of an alpha or beta starts with in the list of mods, from `[trial_warnings]`; null for any other version. */
+    internal fun trialWarning(version: String, tables: List<TomlBlockReader.Table>): String? {
+        val channel = Regex(""".+-(alpha|beta)\.\d+""").matchEntire(version)?.groupValues?.get(1) ?: return null
+        val text = TomlBlockReader.find(tables, "trial_warnings")?.entries?.get(channel)
+            ?: throw GradleException("[bichal] [trial_warnings] $channel is missing: what players are told about $version.")
+        return "${channel.uppercase()}: $text"
+    }
 
     /**
      * A Maven version range as a Fabric version predicate: `[1.21,1.21.7)` is

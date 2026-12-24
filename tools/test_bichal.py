@@ -478,6 +478,26 @@ class Releases(ModFixture):
         self.assertEqual([bichal_release.next_version(self.mod, channel, tags) for channel in bichal_release.CHANNELS],
                          ["1.0.0", "1.0.0-beta.11", "1.0.0-alpha.1"])
 
+    def test_the_last_release(self):
+        self.assertEqual(bichal_release.last_release({"v0.9.0", "v0.10.0", "v0.9.0.1", "v0.11.0-beta.1", "other"}), "v0.10.0")
+        self.assertIsNone(bichal_release.last_release({"v0.1.0-alpha.1"}))
+
+    def test_whether_the_description_is_another_since(self):
+        def git(*args: str):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                            "-c", "tag.gpgsign=false", "-C", str(self.root), *args], check=True, capture_output=True)
+        git("init", "-q")
+        (self.root / "README.md").write_text("one")
+        git("add", "README.md")
+        git("commit", "-qm", "one")
+        git("tag", "v0.9.0")
+        self.assertFalse(bichal.description_changed(self.root, "v0.9.0"))
+        self.assertTrue(bichal.description_changed(self.root, "v0.8.0"), "a tag that is not here")
+        self.assertTrue(bichal.description_changed(self.root, None))
+        (self.root / "README.md").write_text("two")
+        git("commit", "-qam", "two")
+        self.assertTrue(bichal.description_changed(self.root, "v0.9.0"))
+
     def test_nothing_more_of_a_version_that_is_out(self):
         for channel in bichal_release.CHANNELS:
             with self.assertRaisesRegex(BichalError, "1.0.0 is out already"):
@@ -509,6 +529,16 @@ class Releases(ModFixture):
         self.assertEqual(bichal_release.changelog_text(self.root, "1.0.0-beta.2"), "* Everything\n")
         self.changelog("1.0.0-beta.2", "* One thing\n")
         self.assertEqual(bichal_release.changelog_text(self.root, "1.0.0-beta.2"), "* One thing\n")
+
+    def test_what_players_are_told_about_a_trial(self):
+        self.assertEqual(bichal_release.trial_warning(self.mod, "1.0.0"), "")
+        beta = bichal_release.trial_warning(self.mod, "1.0.0-beta.2", "https://example.com/issues")
+        alpha = bichal_release.trial_warning(self.mod, "1.0.0-alpha.1")
+        self.assertRegex(beta, r"^\*\*Beta 2 of 1\.0\.0\.\*\* .+\(https://example\.com/issues\)\.$")
+        self.assertRegex(alpha, r"^\*\*Alpha 1 of 1\.0\.0\.\*\* .*Back up your worlds")
+        self.mod.config["trial_warnings"] = {"beta": "x"}
+        with self.assertRaisesRegex(BichalError, "alpha is missing"):
+            bichal_release.trial_warning(self.mod, "1.0.0-alpha.1")
 
     def test_a_beta_takes_the_last_beta_of_what_it_needs(self):
         self.changelog("1.0.0", "x")

@@ -1,5 +1,7 @@
 """Offline tests for bichal_publish (python -m unittest discover publishing)."""
+import contextlib
 import hashlib
+import io
 import json
 import os
 import tempfile
@@ -377,11 +379,32 @@ class Modrinth(unittest.TestCase):
             jar.rename(jar.with_name(jar.name.replace("1.2.0", "1.2.0-beta.1")))
         self.plan = pp.build_plan(pp.load_config(root), libs, "v1.2.0-beta.1")
         self.assertEqual(self.plan["mod"]["release_type"], "beta")
-        self.assertIn("Beta 1 of 1.2.0", self.plan["changelog"])
         payload = pp.modrinth_payload(self.plan, self.plan["files"][0])
+        self.assertTrue(payload["changelog"].startswith("> ⚠️ **Beta 1 of 1.2.0.** "), payload["changelog"])
+        self.assertTrue(payload["changelog"].endswith("\n\n# Changelog\n\n* Thing\n"))
+        self.assertTrue(pp.github_release_body(self.plan).startswith("> [!WARNING]\n> **Beta 1 of 1.2.0.** "))
+        self.plan["mod"]["release_type"] = "alpha"
+        self.assertTrue(pp.github_release_body(self.plan).startswith("> [!CAUTION]\n> "))
         self.assertEqual((payload["version_type"], payload["featured"]), ("beta", False))
         self.existing = [self.version("1.1.0-1.21.1", "old", ["1.21.1"], 2)]
         self.assertEqual([call[0] for call in self.publish()], ["POST", "POST"])
+
+
+class Paste(unittest.TestCase):
+    def test_curseforge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_mod(Path(tmp))
+            for there, said in (("wl-copy", "in the clipboard"), (None, "no clipboard here: copy ")):
+                with mock.patch.object(pp.shutil, "which", side_effect=lambda name: there if name == there else None), \
+                        mock.patch.object(pp.subprocess, "run", return_value=mock.Mock(returncode=0)) as run, \
+                        mock.patch.object(pp.webbrowser, "open") as opened, contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(pp.main(["curseforge", "--mod", str(root), "--out", str(root / "out")]), 0)
+                self.assertIn(said, out.getvalue())
+                self.assertIn("/projects/123/", opened.call_args.args[0])
+                if there:
+                    self.assertEqual(run.call_args.kwargs["input"], (root / "out" / "curseforge.html").read_bytes())
+                else:
+                    run.assert_not_called()
 
 
 class Errors(unittest.TestCase):

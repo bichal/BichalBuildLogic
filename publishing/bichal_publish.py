@@ -16,8 +16,9 @@ Commands (all write only under --out unless they publish):
   preview    render plan.json as local HTML pages: Modrinth page, CurseForge page,
              GitHub release, upload table. Nothing leaves the machine.
   publish    upload a plan: --targets github,modrinth,curseforge (each one optional)
-  sync       push the description to Modrinth (CurseForge has no description API:
-             its HTML is written for pasting)
+  sync       push the description to Modrinth
+  curseforge put the description in the clipboard and open CurseForge's editor to paste it:
+             there is no API for it, and its terms forbid a program that signs in instead
 
 Only the standard library is required, plus markdown-it-py for the HTML rendering
 (`pip install markdown-it-py`). Tokens come from the environment or a .env file
@@ -35,11 +36,13 @@ import http.client
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 import uuid
+import webbrowser
 import zipfile
 from pathlib import Path
 
@@ -121,6 +124,7 @@ class ModConfig:
     offered: list[str] = dataclasses.field(default_factory=list)  # mods it offers to download
     source_url: str = ""
     issues_url: str = ""
+    warning: str = ""  # of an alpha or beta
 
     @property
     def release_type(self) -> str:
@@ -188,6 +192,7 @@ def load_config(root: Path) -> ModConfig:
     if not builds:
         raise PublishError("[stonecutter] versions is empty")
 
+    issues_url = str(publish.get("issues_url", mod.get("issues", "")))
     return ModConfig(
         root=root,
         mod_id=loaded.id,
@@ -208,7 +213,8 @@ def load_config(root: Path) -> ModConfig:
         offered=[dep_id for dep_id, dep in loaded.depends_on.items() if dep.get("offer_download")],
         # Project links on Modrinth; "" leaves one out (a private repository has none to show).
         source_url=str(publish.get("source_url", f"https://github.com/{github}")),
-        issues_url=str(publish.get("issues_url", mod.get("issues", ""))),
+        issues_url=issues_url,
+        warning=bichal_release.trial_warning(loaded, str(loaded.version), issues_url),
     )
 
 
@@ -444,7 +450,8 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
         "tag": tag,
         "platforms": cfg.platforms,
         "offered": [dep_id for dep_id in cfg.offered if dep_id not in cfg.unreleased],
-        "changelog": bichal_release.changelog_text(cfg.root, cfg.version, cfg.issues_url),
+        "warning": cfg.warning,
+        "changelog": bichal_release.changelog_text(cfg.root, cfg.version),
         "readme_warnings": lint_readme(readme),
         "modrinth": {
             "project": cfg.modrinth_id,
@@ -590,7 +597,7 @@ class CurseForgeVersions:
     def ids(self, file: dict, plan: dict, errors: list[str]) -> list[int]:
         out = []
         wanted = [(v, "minecraft") for v in file["game_versions"]]
-        wanted.append((LOADERS[file["loader"]]["curseforge"], "modloader"))
+        wanted += [(loader, "modloader") for loader in LOADERS[file["loader"]]["curseforge"]]
         wanted.append((f"Java {file['java']}", "java"))
         wanted += [(e, "environment") for e in plan["curseforge"]["environments"]]
         for name, prefix in wanted:
@@ -676,12 +683,21 @@ def publish_modrinth(plan: dict, dry: bool, log, out: Path) -> None:
                 old["featured"] = False
 
 
+def warned_changelog(plan: dict, github: bool = False) -> str:
+    """The changelog, under the warning of an alpha or beta. GitHub has boxes for them: yellow, and red for an alpha."""
+    if not plan["warning"]:
+        return plan["changelog"]
+    box = "CAUTION" if plan["mod"]["release_type"] == bichal_release.ALPHA else "WARNING"
+    warning = f"> [!{box}]\n> {plan['warning']}" if github else f"> ⚠️ {plan['warning']}"
+    return f"{warning}\n\n{plan['changelog']}"
+
+
 def modrinth_payload(plan: dict, f: dict) -> dict:
     return {
         "project_id": plan["modrinth"]["project"],
         "name": f["display_name"],
         "version_number": f["version_number"],
-        "changelog": plan["changelog"],
+        "changelog": warned_changelog(plan),
         "dependencies": plan["modrinth"]["dependencies"] + LOADERS[f["loader"]]["modrinth_deps"],
         "game_versions": f["game_versions"],
         "version_type": plan["mod"]["release_type"],
@@ -694,7 +710,7 @@ def modrinth_payload(plan: dict, f: dict) -> dict:
 
 def curseforge_payload(plan: dict, f: dict, version_ids: list[int]) -> dict:
     payload = {
-        "changelog": plan["changelog"],
+        "changelog": warned_changelog(plan),
         "changelogType": "markdown",
         "displayName": f["display_name"],
         "gameVersions": version_ids,
@@ -753,7 +769,7 @@ def site_links(plan: dict) -> list[str]:
 
 def github_release_body(plan: dict) -> str:
     mod = plan["mod"]
-    lines = [plan["changelog"].strip(), "", "---", "", "## Downloads", ""]
+    lines = [warned_changelog(plan, github=True).strip(), "", "---", "", "## Downloads", ""]
     links = site_links(plan)
     if links:
         lines.append(f"Most players should install {mod['name']} from {' or '.join(links)} (launchers update it "
@@ -793,6 +809,27 @@ def sync_modrinth(cfg: ModConfig, body: str, dry: bool, log) -> None:
         http_json("PATCH", f"{MODRINTH_API}/project/{cfg.modrinth_id}", token, patch)
 
 
+def copy_to_clipboard(text: str) -> bool:
+    """Whether a program for it was there: Windows' (from WSL too), macOS's, or one of those of Linux."""
+    for command, encoding in ((["clip.exe"], "utf-16"), (["pbcopy"], "utf-8"), (["wl-copy"], "utf-8"),
+                              (["xclip", "-selection", "clipboard"], "utf-8"), (["xsel", "--input", "--clipboard"], "utf-8")):
+        if shutil.which(command[0]):
+            # Not captured: on Linux they stay behind, to hand the text over, and would keep a pipe open.
+            return subprocess.run(command, input=text.encode(encoding), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    return False
+
+
+def paste_curseforge(cfg: ModConfig, page: Path, log) -> None:
+    """All there is short of a program that signs in as the author, which CurseForge's terms forbid."""
+    if not cfg.curseforge_id:
+        raise PublishError("[publish] curseforge_id is missing")
+    copied = copy_to_clipboard(page.read_text(encoding="utf-8"))
+    editor = f"https://authors.curseforge.com/#/projects/{cfg.curseforge_id}/description"
+    log(f"{cfg.name}: {'the description is in the clipboard' if copied else f'no clipboard here: copy {page}'}. In the editor, "
+        f"switch to the source code (<>), replace everything and save: {editor}")
+    webbrowser.open(editor)
+
+
 # --------------------------------------------------------------------------- preview
 
 PREVIEW_CSS = """
@@ -828,7 +865,7 @@ def preview_html(plan: dict, modrinth_md: str, cf_html: str) -> str:
     rows = []
     for f in plan["files"]:
         loader = LOADERS[f["loader"]]
-        cf_tags = f["game_versions"] + [loader["curseforge"], f"Java {f['java']}"] + plan["curseforge"]["environments"]
+        cf_tags = f["game_versions"] + loader["curseforge"] + [f"Java {f['java']}"] + plan["curseforge"]["environments"]
         rows.append(
             "<tr>"
             f"<td><b>{html.escape(f['display_name'])}</b><br><code>{html.escape(f['version_number'])}</code></td>"
@@ -856,7 +893,7 @@ def preview_html(plan: dict, modrinth_md: str, cf_html: str) -> str:
 <section id="plan"><div class="page"><p>{' · '.join(targets)}</p>
 <p>Release type: <b>{mod['release_type']}</b> · Modrinth sides: client <b>{mod['client_side']}</b>, server <b>{mod['server_side']}</b></p>
 <table class="plan"><tr><th>Version</th><th>Modrinth + CurseForge file</th><th>Modrinth</th><th>CurseForge tags</th><th>GitHub assets</th></tr>{''.join(rows)}</table>
-<h3>Changelog (all sites)</h3>{markdown_to_html(plan['changelog'] or '*missing*')}</div></section>
+<h3>Changelog (all sites)</h3>{markdown_to_html(warned_changelog(plan) or '*missing*')}</div></section>
 <script>{PREVIEW_JS}</script></body></html>
 """
 
@@ -866,7 +903,7 @@ def preview_html(plan: dict, modrinth_md: str, cf_html: str) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=["describe", "plan", "check", "preview", "publish", "sync"])
+    p.add_argument("command", choices=["describe", "plan", "check", "preview", "publish", "sync", "curseforge"])
     p.add_argument("--mod", type=Path, default=Path("."), help="mod repository root")
     p.add_argument("--dist", type=Path, default=None, help="directory with the built jars (default <mod>/build/libs)")
     p.add_argument("--tag", default=None, help="release tag (default v<[mod] version>); must match the version")
@@ -904,6 +941,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "sync":
             sync_modrinth(cfg, modrinth_md, args.dry_run, log)
             return 0
+        if args.command == "curseforge":
+            paste_curseforge(cfg, out / "curseforge.html", log)
+            return 0
 
         dist = args.dist or (cfg.root / "build" / "libs")
         plan = build_plan(cfg, dist, args.tag or f"v{cfg.version}")
@@ -912,9 +952,6 @@ def main(argv: list[str] | None = None) -> int:
         (out / "preview.html").write_text(preview_html(plan, modrinth_md, cf_html), encoding="utf-8")
         if args.command in ("plan", "preview"):
             print(f"wrote {out / 'plan.json'} and {out / 'preview.html'}")
-            return 0
-        if args.command == "curseforge":
-            paste_curseforge(cfg, out / "curseforge.html", log)
             return 0
 
         errors = check_plan(plan, [] if args.offline else targets)

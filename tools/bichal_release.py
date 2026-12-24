@@ -57,18 +57,21 @@ def changelog(root: Path, version: str) -> Path | None:
     return next((f for f in files if f.is_file()), None)
 
 
-def changelog_text(root: Path, version: str, issues_url: str = "") -> str:
-    """The changelog as the sites get it ("" without one); that of the version itself says that this is only a trial of it."""
+def changelog_text(root: Path, version: str) -> str:
+    """The changelog as the sites get it; "" without one."""
     file = changelog(root, version)
-    if not file:
-        return ""
-    text = file.read_text(encoding="utf-8").strip() + "\n"
-    if file.stem == version:
-        return text
+    return file.read_text(encoding="utf-8").strip() + "\n" if file else ""
+
+
+def trial_warning(mod: Mod, version: str, issues_url: str = "") -> str:
+    """What goes over the changelog of an alpha or beta, from [trial_warnings]; "" for any other version."""
     m = _TRIAL.fullmatch(version)
+    if not m:
+        return ""
+    if not (text := mod.config.get("trial_warnings", {}).get(m["channel"])):
+        raise BichalError(f"[trial_warnings] {m['channel']} is missing: what players are told about {version}")
     report = f" [Tell us if something is wrong]({issues_url})." if issues_url else ""
-    return (f"> **{m['channel'].capitalize()} {m['number']} of {m['version']}**: for trying what comes next. It is not finished, "
-            f"and can have bugs.{report}\n\n{text}")
+    return f"**{m['channel'].capitalize()} {m['number']} of {m['version']}.** {text}{report}"
 
 
 def unreleased(mod: Mod) -> dict[str, dict]:
@@ -106,6 +109,11 @@ def problems(mod: Mod, version: str) -> list[str]:
             found.append(f"it needs {dep_id} {dep['version']}, which has no alpha or beta in {dep['maven']} yet: "
                          f"`bichal release {dep_id} --beta --push` first")
     return found
+
+
+def last_release(tags: set[str]) -> str | None:
+    """The newest tag of `tags` that is of a finished version."""
+    return max((t for t in tags if re.fullmatch(r"v\d[\d.]*", t)), key=version_order, default=None)
 
 
 def set_values(file: Path, values: dict[tuple[str, str], str]) -> None:

@@ -214,6 +214,12 @@ def cmd_new(args) -> int:
     return 0
 
 
+def description_changed(root: Path, last: str | None) -> bool:
+    """Whether the README is another than at the tag `last`. True when that is not known here."""
+    then = git(root, "rev-parse", "--verify", "--quiet", f"{last}:README.md", check=False) if last else ""
+    return not then or then != git(root, "rev-parse", "HEAD:README.md")
+
+
 def cmd_release(args) -> int:
     for root in resolve_mods(args.mods, False):
         mod = load_mod(root)
@@ -238,6 +244,10 @@ def cmd_release(args) -> int:
         git(root, "tag", "-a", tag, "-m", f"{mod.name} {version}")
         git(root, "push", "origin", tag)
         print(f"{mod.name}: pushed {tag} at {head}; the mod's CI now builds it and publishes it as {args.channel}.")
+        if args.channel == bichal_release.RELEASE and mod.config.get("publish", {}).get("curseforge_id") \
+                and description_changed(root, bichal_release.last_release(tags)):
+            print(f"{mod.name}: its description has changed. CI updates Modrinth's; for CurseForge's, which has no API:\n"
+                  f"  bichal publish curseforge --mod {root}")
     return 0
 
 

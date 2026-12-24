@@ -2,10 +2,10 @@ name: Mod description (reusable)
 
 # The mod's README.md is its only description. This turns it into:
 #   Modrinth    pushed through the API (body + client/server sides) unless dry-run
-#   CurseForge  curseforge.html, to paste once into the project's description
-#               editor (Source/HTML mode). CurseForge has no API for project
-#               descriptions, so this is the one manual step; the job summary
-#               says when it is needed.
+#   CurseForge  curseforge.html, to paste into the project's description editor
+#               (`bichal publish curseforge` does all but the pasting). There is
+#               no API for it, and CurseForge's terms forbid automated access by
+#               other means, so this is the one step left to a person.
 on:
   workflow_call:
     inputs:
@@ -73,8 +73,8 @@ jobs:
             echo "## Descriptions"
             echo
             echo "- **Modrinth**: ${{ steps.sync.outputs.modrinth }}"
-            echo "- **CurseForge**: download the **descriptions** artifact, open the project's description editor,"
-            echo "  switch to *Source*/HTML and replace everything with \`curseforge.html\`."
+            echo "- **CurseForge**: if it changed, run \`bichal publish curseforge\` and paste. Without a checkout: open the"
+            echo "  project's description editor, switch to the source code and replace everything with the HTML below."
             echo
             echo "<details><summary>curseforge.html</summary>"
             echo

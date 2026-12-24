@@ -24,7 +24,18 @@ For each site the publisher then:
 | Relative links/images | work | made absolute (GitHub blob/raw URLs) | made absolute |
 | Links to a dependency's GitHub repo | kept | its Modrinth page | its CurseForge page (CurseForge forbids links to other download sites) |
 | Layout HTML (`<div align>`, `style=`) | partly | partly | unwrapped/dropped; table alignment kept |
-| Updated by | git | `mod-description.yml` on the tag of each release (README pushes only render it) | paste `curseforge.html` (no API exists for CurseForge descriptions) |
+| Updated by | git | `mod-description.yml` on the tag of each release (README pushes only render it) | `bichal publish curseforge`, and paste: see below |
+
+CurseForge has no API for descriptions ([asked for](https://curseforge.ideas.aha.io/ideas/CF-I-6366)), and its
+[terms](https://overwolf.com/legal/client/terms) (7.2) forbid "any robot, spider, crawler, scraper, or other automated means to
+access" the platform otherwise. So nothing here signs in as you: a program that did would put the account, and its mods, at risk.
+What is left takes a few seconds, and `bichal release` says when it is needed (the README is not that of the last release):
+
+```bash
+bichal publish curseforge --mod ../Celeris   # the HTML is in the clipboard, and the editor opens: source code, paste, save
+```
+
+Pictures need nothing: they are links to those of the `main` branch.
 
 Things that render differently somewhere are reported as warnings
 (`describe`/`check`): `style=` attributes, `<details>`, `<iframe>`, HTML inside
@@ -75,9 +86,13 @@ the tag gives its checkout the version of the tag.
 | Featured on Modrinth | yes, instead of the one before | no, and the last release stays so |
 | GitHub | latest release | pre-release |
 | Maven repository | `<release>` and `<latest>` | `<latest>` only |
-| Changelog | `docs/changelogs/<version>.md` | its own if there is one (`0.5.0-beta.1.md`), else that of the version, with a note on top |
+| Changelog | `docs/changelogs/<version>.md` | its own if there is one (`0.5.0-beta.1.md`), else that of the version; under a warning either way |
+| Description in the game's list of mods | `[mod] description` | the same, after `BETA:` or `ALPHA:` and the warning |
 | Description on Modrinth, wiki | updated | left as they are |
 | Dependencies with `ci_build_from_source` | refused: release them first | the last alpha or beta of them in their `maven` |
+
+The warnings are in `[trial_warnings]` of `common.stonecutter.properties.toml`, one for betas and a sterner one for alphas.
+A mod that declares the table has its own. On GitHub they are in a yellow box, and that of an alpha in a red one.
 
 So when Tessera needs a Celeris that is not released yet, a beta of Celeris goes first (`bichal release` says so if there
 is none), and the beta of Tessera takes it. It is in Celeris's Maven repository as soon as its CI ends, whatever the

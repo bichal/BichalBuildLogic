@@ -14,6 +14,12 @@ holder = "Bichal"
 code = "AGPL-3.0-only"
 assets = "CC-BY-NC-SA-4.0"
 
+# What players read about a version that is not finished (`bichal release --beta`, `--alpha`): over its
+# changelog on every site, and before the mod's description in the game's list of mods.
+[trial_warnings]
+beta = "For trying what comes next. It is not finished, and can have bugs."
+alpha = "An early version, only for testing. Parts of it may not work, or may change or go away. Back up your worlds before you use it."
+
 [neoforge]
 loader_version_range = "[4,)"
 
