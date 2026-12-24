@@ -1,0 +1,61 @@
+package net.bichal.requiredmods
+
+import com.sun.net.httpserver.HttpServer
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.net.InetSocketAddress
+import java.util.Properties
+
+class DownloadTest {
+
+    @TempDir
+    lateinit var folder: File
+
+    private val content = ByteArray(200_000) { it.toByte() }
+    private val sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        createContext("/file") { it.sendResponseHeaders(200, 0); it.responseBody.use { body -> body.write(content) } }
+        createContext("/moved") { it.responseHeaders.add("Location", "/file"); it.sendResponseHeaders(302, -1); it.close() }
+        createContext("/gone") { it.sendResponseHeaders(404, -1); it.close() }
+        start()
+    }
+
+    @AfterEach
+    fun stop() = server.stop(0)
+
+    private fun mod(path: String, size: Int = content.size, sha256: String = this.sha256): RequiredMod {
+        val list = Properties()
+        mapOf("name" to "Demo", "version" to "1", "range" to "*", "file" to "demo.jar", "page" to "", "size" to "$size", "sha256" to sha256,
+            "url" to "http://127.0.0.1:${server.address.port}$path").forEach { (key, value) -> list["demo.$key"] = value }
+        return RequiredMod.read(list).single()
+    }
+
+    private fun run(mod: RequiredMod): Download = Download(mod).apply { run(folder.resolve("mods").toPath()) }
+
+    private fun files() = folder.resolve("mods").list().orEmpty().toList()
+
+    @Test
+    fun `the file arrives whole, also from where the address sends to`() {
+        val download = run(mod("/moved"))
+        assertEquals("" to Download.State.DONE, download.problem() to download.state())
+        assertEquals(100, download.percent())
+        assertEquals(listOf("demo.jar"), files())
+        assertEquals(content.toList(), folder.resolve("mods/demo.jar").readBytes().toList())
+    }
+
+    @Test
+    fun `nothing is left of what is not the file`() {
+        for ((mod, problem) in listOf(
+            mod("/gone") to "HTTP 404",
+            mod("/file", sha256 = "0".repeat(64)) to "not the file it should be",
+            mod("/file", size = 1000) to "not the file it should be", // stops soon after, however much there is
+        )) {
+            val download = run(mod)
+            assertEquals(Download.State.FAILED to problem, download.state() to download.problem())
+            assertEquals(emptyList<String>(), files())
+        }
+    }
+}

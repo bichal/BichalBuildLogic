@@ -94,7 +94,7 @@ client_side = "required"             # Modrinth sides; default from [mod] side
 server_side = "required"
 
 [publish.dependencies.celeris]
-type = "required"                    # the default, or "embedded" if [depends_on.celeris] says embed
+type = "required"
 modrinth = "sQphaM3I"
 curseforge = "celeris"               # CurseForge relations use the project slug
 github = "bichal/Celeris"            # README links to it become the site's page
@@ -102,6 +102,9 @@ github = "bichal/Celeris"            # README links to it become the site's page
 ["1.21.1"]
 game_versions = ["1.21", "1.21.1"]   # what this jar is published for
 ```
+
+`minecraft_version_range` may start before `game_versions`, for a mod whose own build covers versions that are split
+elsewhere: it loads there, but the sites offer another file for them.
 
 Secrets: `MODRINTH_TOKEN`, `CURSEFORGE_TOKEN` (repository or organization
 secrets, which each mod's ci.yml passes by name, never with `secrets: inherit`;

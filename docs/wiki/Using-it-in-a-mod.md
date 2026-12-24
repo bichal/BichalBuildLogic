@@ -99,7 +99,7 @@ version_range = "[0.2.0,)"                        # ${celeris_version_range}
 artifact = "net.bichal.mods:celeris-{mc}"         # {mc}: the Minecraft version being built
 maven = "https://bichal.github.io/Celeris/maven"
 repo = "bichal/Celeris"
-embed = true                                      # its jar goes inside this mod's
+offer_download = true                             # without it, this mod offers to download it
 ci_build_from_source = true                       # until that version is released: CI builds its main branch
 ```
 
@@ -109,20 +109,34 @@ It comes from `mavenLocal()` if `publishToMavenLocal` put it there, else from `m
 Without `ci_build_from_source`, that version has to be in its Maven repository. With it, only
 [an alpha or beta](Publishing.md#alphas-and-betas) of this mod can come out, with one of the dependency.
 
-### Inside the jar
+### Offer to download it
 
-A site can take days to approve a dependency, and until then nobody can play with the mod that needs it. With
-`embed = true` players do not have to install it: its jar goes inside this one's, with ModDevGradle's jar-in-jar or
-Loom's `include`, and the loader loads it from there. If several mods have it inside, it takes the newest. Keep the
-dependency in `neoforge.mods.toml` and `fabric.mod.json`: the one inside meets it.
+A site can take days to approve a dependency, and a player without it only gets the loader's error screen. With
+`offer_download = true` the game starts instead, with this mod off, and the title screen says what is missing or too old.
+One button downloads it to the `mods` folder, and another opens its releases on GitHub.
 
-- A copy in the `mods` folder counts too. Fabric takes the newest of them all, but NeoForge always takes the one in the
-  folder: if that is too old, the game stops at its error screen. Say what to do there, with `reason = "..."` in the
-  dependency of `neoforge.mods.toml`.
-- The per-system jars of `[publish] platforms` leave the native libraries of other systems out of it too.
-- `bichal ci verify-jars` checks that it is there, and the sites get it as an embedded dependency.
-- It has to cover every Minecraft version this mod's jar claims, or the loader refuses it on the others. Its
-  `minecraft_version_range` may start before its own `game_versions` for that.
+The file is `<id>-<version>+<build>.jar` of the release `v<version>` of `repo`. The jar has the SHA-256 of the one it was
+compiled against and takes no other. Nothing is downloaded until the player presses the button. The code is generated in
+`<[mod] package>.requiredmods`. The mod does the rest:
+
+1. For the loader, the dependency becomes optional: an error of its own would stop the game before any code of the mod
+   runs. In `neoforge.mods.toml`, `type = "optional"` and no `versionRange`. In `fabric.mod.json`, under `recommends` and
+   not `depends`. Under `[publish.dependencies.<id>]` it is still `required`, so launchers install it by themselves.
+2. The entry point of the client starts with
+
+   ```java
+   if (RequiredMods.offerMissing()) {
+       return;
+   }
+   ```
+
+   and what the loader finds by itself, as `@EventBusSubscriber` classes, has to be registered after that.
+3. `"plugin": "<package>.requiredmods.RequiredModsPlugin"` in the `mixins.json` leaves its mixins out. A mod with a plugin
+   of its own asks `RequiredMods.missing()` there.
+4. A Mod Menu entry point returns `RequiredModsScreen::new` while `RequiredMods.missing()`.
+
+It is for the client: a dedicated server has no screen to show, so a mod that runs there keeps the dependency required.
+Before a release, CI downloads each of those files and compares its hash.
 
 A dependency that needs JVM flags says so in a `META-INF/*-runtime-requirements.properties` (`jvm.args`), and the
 NeoForge runs of the mod get them.

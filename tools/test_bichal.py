@@ -346,28 +346,6 @@ class Ci(ModFixture):
         self.assertTrue(any("-java.jar has natives of other systems" in e for e in errors), errors)
         self.assertFalse(any("-windows.jar" in e for e in errors), errors)
 
-    def test_verify_jars_looks_inside_the_embedded_mods(self):
-        self.mod.depends_on["celeris"]["embed"] = True
-        everything = [bichal_ci.jar_entry(lib, spec, p) for lib, spec in self.mod.natives.items()
-                      for p in spec["platforms"]]
-        base = self.write_jars(everything) / "1.0.0" / "demo-1.0.0+1.21.1"
-
-        def embed(suffix: str, natives: list[str]):
-            nested = io.BytesIO()
-            with zipfile.ZipFile(nested, "w") as z:
-                for entry in ("fabric.mod.json", *natives):
-                    z.writestr(entry, "x")
-            with zipfile.ZipFile(f"{base}{suffix}.jar", "a") as z:
-                z.writestr("META-INF/jarjar/celeris-1.21.1-0.2.0.jar", nested.getvalue())
-        windows, linux = "natives/windows-x86_64/celeris.dll", "natives/linux-x86_64/libceleris.so"
-        embed("", [windows, linux])
-        embed("-linux", [windows, linux])  # not cut down
-        embed("-java", [])
-        errors, report = bichal_ci.verify_jars(self.mod, base.parent.parent, strict=True)
-        self.assertEqual(errors, [
-            "demo-1.0.0+1.21.1-windows.jar does not have celeris 0.2.0 inside",
-            "demo-1.0.0+1.21.1-linux.jar!META-INF/jarjar/celeris-1.21.1-0.2.0.jar has natives of other systems: " + windows])
-
     def test_committed_binaries_are_refused(self):
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         library = self.root / "natives" / "linux" / "x86_64" / "libdemo_native.so"

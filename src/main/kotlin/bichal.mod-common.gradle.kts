@@ -5,6 +5,7 @@ import net.bichal.gradle.ModPackaging
 import net.bichal.gradle.NativeTasks
 import net.bichal.gradle.PlatformJars
 import net.bichal.gradle.PreprocessJvmModuleTask
+import net.bichal.gradle.RequiredMods
 import net.bichal.gradle.TomlBlockReader
 import org.gradle.process.CommandLineArgumentProvider
 import dev.kikugie.stonecutter.build.StonecutterBuildExtension
@@ -189,13 +190,15 @@ dependencies {
 }
 
 // Packaging every mod shares (see ModPackaging): [depends_on.*] dependencies,
-// neoforge.mods.toml / mixin expansion, legal files in every jar, natives,
+// neoforge.mods.toml / mixin expansion, the window for missing ones (RequiredMods),
+// legal files in every jar, natives,
 // buildAndCollect and the per-system jars of [publish] platforms.
 val mergedTables = TomlBlockReader.parse(rootProject.file("stonecutter.properties.toml"))
 if (hasStonecutterExtension) {
     ModPackaging.dependencies(project, modProps, mergedTables)
     ModPackaging.modMenu(project, modProps, mergedTables)
     ModPackaging.resources(project, modProps, mergedTables)
+    RequiredMods.register(project, modProps, mergedTables)
     ModPackaging.jars(project, modProps)
     NativeTasks.register(project, modProps)
     PlatformJars.register(project, modProps.publishPlatforms, modProps.modVersion)

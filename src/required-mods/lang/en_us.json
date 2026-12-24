@@ -1,0 +1,16 @@
+{
+  "required_mods.title": "%s is off: it needs another mod",
+  "required_mods.about": "Download it here, or get it yourself and put it in your mods folder. Then restart the game. Until then, the game works as it does without %s.",
+  "required_mods.done": "That is all. Start the game again, and %s will be on.",
+  "required_mods.missing": "Not installed",
+  "required_mods.old": "Too old: you have %s",
+  "required_mods.failed": "Failed: %s",
+  "required_mods.downloaded": "In your mods folder",
+  "required_mods.download": "Download",
+  "required_mods.download.tooltip": "Puts %s (%s MB) in your mods folder, from %s",
+  "required_mods.retry": "Try again",
+  "required_mods.page": "See versions",
+  "required_mods.page.tooltip": "Opens %s",
+  "required_mods.skip": "Play without %s",
+  "required_mods.quit": "Quit game"
+}

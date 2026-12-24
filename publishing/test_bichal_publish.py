@@ -1,4 +1,5 @@
 """Offline tests for bichal_publish (python -m unittest discover publishing)."""
+import hashlib
 import json
 import os
 import tempfile
@@ -196,6 +197,38 @@ class Plan(unittest.TestCase):
                          ["no linux jar built for 1.21.1"])
         bad = dict(self.plan, tag="v9.9.9")
         self.assertTrue(any("does not match" in e for e in pp.check_plan(bad, sites=[])))
+
+    def test_a_range_may_start_before_what_is_published(self):
+        toml = self.cfg.root / "mod.stonecutter.properties.toml"
+        block = '["1.21.1"]\n'
+        for start, fine in ("1.20.5", True), ("1.21", True), ("1.21.1", False):
+            toml.write_text(TOML.replace(block, f'{block}minecraft_version_range = "[{start},1.21.2)"\n'))
+            if fine:
+                pp.load_config(self.cfg.root)
+            else:
+                with self.assertRaisesRegex(pp.PublishError, "starts at 1.21.1, after game_versions"):
+                    pp.load_config(self.cfg.root)
+
+    def test_offered_downloads(self):
+        root = self.cfg.root
+        with zipfile.ZipFile(root / "build" / "libs" / "1.2.0" / "demo-1.2.0+26.1.jar", "a") as z:
+            z.writestr("META-INF/demo.required-mods.properties", textwrap.dedent(f"""\
+                celeris.name=Celeris
+                celeris.sha256={hashlib.sha256(b"celeris").hexdigest()}
+                celeris.url=https://example.com/celeris.jar
+                """))
+        plan = pp.build_plan(self.cfg, root / "build" / "libs", "v1.2.0")
+        self.assertEqual([list(f["downloads"]) for f in plan["files"]], [[], ["celeris"]])
+        for answer, problem in ({"return_value": b"celeris"}, None), ({"return_value": b"other"}, "is not the celeris that 26.1"), \
+                ({"side_effect": pp.PublishError("HTTP 404")}, "26.1 offers to download celeris: HTTP 404"):
+            with mock.patch.object(pp, "http_bytes", **answer):
+                errors = pp.check_plan(plan, sites=["github"])
+            self.assertEqual(len(errors), 1 if problem else 0)
+            self.assertIn(problem or "", "".join(errors))
+        self.assertEqual(pp.check_plan(plan, sites=[]), [])
+        # Until that version is out, there is nothing to look for.
+        self.cfg.unreleased = ["celeris"]
+        self.assertEqual(pp.build_plan(self.cfg, root / "build" / "libs", "v1.2.0")["files"][1]["downloads"], {})
 
     def test_sides(self):
         self.assertEqual(self.plan["mod"]["client_side"], "required")

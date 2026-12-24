@@ -42,6 +42,13 @@ tasks.test {
 // The JNI symbol check runs from the plugin (VerifyJniSymbolsTask).
 tasks.processResources {
     from("tools/verify-jni-symbols.sh") { into("net/bichal/gradle") }
+    from("src/required-mods") { into("net/bichal/gradle/required-mods") }
+}
+
+// The window that RequiredMods.kt puts in the mods: here, only what needs no game is compiled, and tested.
+sourceSets.test {
+    java.srcDir("src/required-mods/common")
+    java.include("**/Download.java", "**/RequiredMod.java")
 }
 
 // Class-based plugins. bichal.settings is a settings plugin: a mod's

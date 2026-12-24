@@ -1,0 +1,16 @@
+{
+  "required_mods.title": "%s está apagado: necesita otro mod",
+  "required_mods.about": "Descárgalo aquí, o consíguelo tú y ponlo en tu carpeta de mods. Después reinicia el juego. Hasta entonces, el juego funciona como si no tuvieras %s.",
+  "required_mods.done": "Ya está. Vuelve a abrir el juego y %s estará encendido.",
+  "required_mods.missing": "No está instalado",
+  "required_mods.old": "Demasiado antiguo: tienes %s",
+  "required_mods.failed": "Ha fallado: %s",
+  "required_mods.downloaded": "En tu carpeta de mods",
+  "required_mods.download": "Descargar",
+  "required_mods.download.tooltip": "Pone %s (%s MB) en tu carpeta de mods, desde %s",
+  "required_mods.retry": "Reintentar",
+  "required_mods.page": "Ver versiones",
+  "required_mods.page.tooltip": "Abre %s",
+  "required_mods.skip": "Jugar sin %s",
+  "required_mods.quit": "Salir del juego"
+}

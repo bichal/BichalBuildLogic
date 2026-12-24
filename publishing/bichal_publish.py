@@ -40,6 +40,7 @@ import sys
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
@@ -113,6 +114,7 @@ class ModConfig:
     dependencies: list[Dependency]
     builds: list[Build]
     branch: str
+    unreleased: list[str] = dataclasses.field(default_factory=list)  # mods it needs a version of that is not out yet
     source_url: str = ""
     issues_url: str = ""
 
@@ -160,13 +162,9 @@ def load_config(root: Path) -> ModConfig:
 
     dependencies = []
     for dep_id, dep in (publish.get("dependencies") or {}).items():
-        inside = bool(loaded.depends_on.get(dep_id, {}).get("embed"))  # by the build; other things are its own business
-        dtype = dep.get("type", "embedded" if inside else "required")
+        dtype = dep.get("type", "required")
         if dtype not in ("required", "optional", "incompatible", "embedded"):
             raise PublishError(f"[publish.dependencies.{dep_id}] type {dtype!r} unknown")
-        if dep_id in loaded.depends_on and inside != (dtype == "embedded"):
-            raise PublishError(f"[publish.dependencies.{dep_id}] type is {dtype!r}, but [depends_on.{dep_id}] embed says "
-                               f"that it is {'' if inside else 'not '}in the jar")
         dependencies.append(Dependency(dep_id, dtype, dep.get("modrinth"), dep.get("curseforge"), dep.get("github")))
 
     builds = []
@@ -175,7 +173,7 @@ def load_config(root: Path) -> ModConfig:
         minecraft = block.get("minecraft_version", version)
         gv = list(block.get("game_versions") or [minecraft])
         lower = str(block.get("minecraft_version_range", "")).strip("[(").split(",")[0]
-        # It may start earlier: a mod that has this one inside can cover more Minecraft versions with one build.
+        # It may start earlier: a mod that needs this one can cover more Minecraft versions with one build.
         if lower and version_order(lower) > version_order(gv[0]):
             raise PublishError(f'["{version}"] minecraft_version_range starts at {lower}, after game_versions, at {gv[0]}')
         if minecraft not in gv:
@@ -200,6 +198,7 @@ def load_config(root: Path) -> ModConfig:
         dependencies=dependencies,
         builds=builds,
         branch=publish.get("branch", "main"),
+        unreleased=list(bichal_release.unreleased(loaded)),
         # Project links on Modrinth; "" leaves one out (a private repository has none to show).
         source_url=str(publish.get("source_url", f"https://github.com/{github}")),
         issues_url=str(publish.get("issues_url", mod.get("issues", ""))),
@@ -383,6 +382,20 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def offered_downloads(jar: Path, mod_id: str) -> dict[str, dict[str, str]]:
+    """The mods this jar offers to download when they are missing (RequiredMods.kt): `url` and `sha256` of each."""
+    found: dict[str, dict[str, str]] = {}
+    with zipfile.ZipFile(jar) as archive:
+        name = f"META-INF/{mod_id}.required-mods.properties"
+        if name in archive.namelist():
+            for line in archive.read(name).decode().splitlines():
+                key, value = line.split("=", 1)
+                dep_id, field = key.rsplit(".", 1)
+                if field in ("url", "sha256"):
+                    found.setdefault(dep_id, {})[field] = value
+    return found
+
+
 def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
     readme = (cfg.root / "README.md").read_text(encoding="utf-8")
     jars = find_jars(dist, cfg)
@@ -411,6 +424,8 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
             "universal_sha256": sha256(universal) if universal else None,
             "sources": str(build_jars["sources"]) if "sources" in build_jars else None,
             "platforms": {os_: str(build_jars[os_]) for os_ in cfg.platforms if os_ in build_jars},
+            "downloads": {dep_id: d for dep_id, d in offered_downloads(universal, cfg.mod_id).items()
+                          if dep_id not in cfg.unreleased} if universal else {},
         }
         files.append(entry)
 
@@ -476,23 +491,40 @@ def check_plan(plan: dict, sites: list[str]) -> list[str]:
                 cf.ids(f, plan, errors)
         except PublishError as e:
             errors.append(f"could not list CurseForge game versions: {e}")
+    if sites:
+        # Players will press that button: what is there has to be what the jar expects.
+        for f in plan["files"]:
+            for dep_id, download in f["downloads"].items():
+                try:
+                    if hashlib.sha256(http_bytes("GET", download["url"], {})).hexdigest() != download["sha256"]:
+                        errors.append(f"{download['url']} is not the {dep_id} that {f['build']} was built with")
+                except PublishError as e:
+                    errors.append(f"{f['build']} offers to download {dep_id}: {e}")
     return errors
 
 
 # --------------------------------------------------------------------------- http
 
 
-def http_send(method: str, url: str, headers: dict, data: bytes | None = None, timeout: int = 60) -> object:
-    """The JSON a site answers with (None for an empty answer); whatever goes wrong is a PublishError."""
+def http_bytes(method: str, url: str, headers: dict, data: bytes | None = None, timeout: int = 60) -> bytes:
+    """What a site answers with; whatever goes wrong is a PublishError."""
     req = urllib.request.Request(url, data=data, method=method, headers={"User-Agent": USER_AGENT, **headers})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
-            return json.loads(raw) if raw else None
+            return resp.read()
     except urllib.error.HTTPError as e:
         raise PublishError(f"{method} {url} -> HTTP {e.code}: {e.read().decode(errors='replace')[:500]}") from e
-    except (OSError, http.client.HTTPException, ValueError) as e:  # refused, timed out, cut short, not JSON
+    except (OSError, http.client.HTTPException) as e:  # refused, timed out, cut short
         raise PublishError(f"{method} {url} -> {getattr(e, 'reason', None) or e or type(e).__name__}") from e
+
+
+def http_send(method: str, url: str, headers: dict, data: bytes | None = None, timeout: int = 60) -> object:
+    """The JSON a site answers with (None for an empty answer)."""
+    raw = http_bytes(method, url, headers, data, timeout)
+    try:
+        return json.loads(raw) if raw else None
+    except ValueError as e:
+        raise PublishError(f"{method} {url} -> not JSON: {e}") from e
 
 
 def http_json(method: str, url: str, token: str | None = None, body: dict | None = None,

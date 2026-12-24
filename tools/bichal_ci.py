@@ -4,7 +4,6 @@ mods comes out of their TOML here, so the workflow itself is the same for all.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import re
 import subprocess
@@ -205,9 +204,8 @@ def plan(mod: Mod, requested: str = "") -> dict:
 def verify_jars(mod: Mod, libs: Path, strict: bool) -> tuple[list[str], list[str]]:
     """Checks every collected jar of a build (errors, report lines): the universal
     jar carries every declared native and the legal files, each per-system jar the
-    same but only its own OS's natives (the java jar none), also in the mods that are
-    inside it ([depends_on.<id>] embed), and every sources jar exists with the legal
-    files. `strict`: a native the mod can run without counts too."""
+    same but only its own OS's natives (the java jar none), and every sources jar
+    exists with the legal files. `strict`: a native the mod can run without counts too."""
     errors, report = [], []
     version_dir = libs / mod.version
     pattern = re.compile(rf"^{re.escape(mod.id)}-{re.escape(mod.version)}\+([^-]+(?:-[^-]+)*?)\.jar$")
@@ -224,31 +222,17 @@ def verify_jars(mod: Mod, libs: Path, strict: bool) -> tuple[list[str], list[str
     declared = {jar_entry(lib, spec, p): strict or spec.get("required", True)
                 for lib, spec in mod.natives.items() for p in spec.get("platforms", [])}
 
-    embedded = {dep_id: dep["version"] for dep_id, dep in mod.depends_on.items() if dep.get("embed")}
-
-    def entries(name: str, archive: zipfile.ZipFile, natives: str) -> set[str]:
-        """The files in `archive`, whose natives may only be those whose path starts with `natives`."""
-        names = {n for n in archive.namelist() if not n.endswith("/")}
-        foreign = sorted(n for n in names if n.startswith("natives/") and not (natives and n.startswith(natives)))
-        if foreign:
-            errors.append(f"{name} has natives of other systems: {', '.join(foreign)}")
-        return names
-
-    def check(jar: Path, required: list[str], natives: str = "", mods: bool = True) -> set[str]:
-        """The files in `jar`: every `required` one, the `mods` it embeds, and no natives but those under `natives`."""
+    def check(jar: Path, required: list[str], natives: str = "") -> set[str]:
+        """What `jar` has: every `required` entry and, of the natives, only those whose path starts with `natives`."""
         if not jar.is_file():
             errors.append(f"missing {jar.name}")
             return set()
         with zipfile.ZipFile(jar) as archive:
-            names = entries(jar.name, archive, natives)
-            inside = [n for n in names if re.fullmatch(r"META-INF/(jarjar|jars)/[^/]+\.jar", n)]
-            for n in inside:
-                with zipfile.ZipFile(io.BytesIO(archive.read(n))) as nested:
-                    entries(f"{jar.name}!{n}", nested, natives)
+            names = {n for n in archive.namelist() if not n.endswith("/")}
         errors.extend(f"{jar.name} lacks {entry}" for entry in required if entry not in names)
-        if mods:
-            errors.extend(f"{jar.name} does not have {dep_id} {version} inside" for dep_id, version in embedded.items()
-                          if not any(Path(n).name.startswith(f"{dep_id}-") and n.endswith(f"-{version}.jar") for n in inside))
+        foreign = sorted(n for n in names if n.startswith("natives/") and not (natives and n.startswith(natives)))
+        if foreign:
+            errors.append(f"{jar.name} has natives of other systems: {', '.join(foreign)}")
         return names
 
     for jar in universal:
@@ -257,9 +241,7 @@ def verify_jars(mod: Mod, libs: Path, strict: bool) -> tuple[list[str], list[str
             prefix = "" if system == "java" else f"natives/{system}-"
             check(jar.with_name(f"{jar.stem}-{system}.jar"),
                   legal_entries + [e for e in declared if prefix and e.startswith(prefix) and e in names], prefix)
-        check(jar.with_name(f"{jar.stem}-sources.jar"), ["META-INF/LICENSE"], mods=False)
+        check(jar.with_name(f"{jar.stem}-sources.jar"), ["META-INF/LICENSE"])
         natives = sorted({n.split("/")[1] for n in names if n.startswith("natives/")})
-        report.append(f"{jar.name}: {len(natives)} native platforms, legal files, "
-                      + "".join(f"{dep_id} {version} inside, " for dep_id, version in embedded.items())
-                      + f"+ {'/'.join([*systems, 'sources'])}")
+        report.append(f"{jar.name}: {len(natives)} native platforms, legal files, + {'/'.join([*systems, 'sources'])}")
     return errors, report

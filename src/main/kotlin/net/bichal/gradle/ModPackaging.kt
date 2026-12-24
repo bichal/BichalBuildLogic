@@ -208,12 +208,7 @@ object ModPackaging {
      * version_range = "[0.2.0,)"         # accepted at runtime (neoforge.mods.toml)
      * artifact = "net.bichal.mods:celeris-{mc}"
      * maven = "https://bichal.github.io/Celeris/maven"
-     * embed = true                       # its jar goes inside this one's
      * ```
-     *
-     * With `embed`, players need not install it: both loaders also load the mods inside a jar, and of one that is
-     * inside several, only the newest. Leave it out for a dependency that is not a mod, or that this mod may not
-     * redistribute.
      *
      * `-Pbichal.<id>.maven=<url>` (or the older `-P<id>MavenUrl`) points at
      * another repository, e.g. a local build/publish-repo.
@@ -244,11 +239,6 @@ object ModPackaging {
                 table.entries["configuration"] ?: modConfiguration(props, "implementation"),
                 "$coordinates:$version"
             )
-            if (table.entries["embed"].toBoolean()) {
-                val inside = project.dependencies.create("$coordinates:$version") as ModuleDependency
-                inside.isTransitive = false
-                project.dependencies.add(if (props.isFabric) "include" else "jarJar", inside) // Loom's, ModDevGradle's
-            }
         }
     }
 }
