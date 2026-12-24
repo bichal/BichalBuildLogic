@@ -242,7 +242,11 @@ def cmd_release(args) -> int:
             print(f"{mod.name}: ready to tag {tag} at {head}; rerun with --push to tag and push (CI then publishes it as {args.channel}).")
             continue
         git(root, "tag", "-a", tag, "-m", f"{mod.name} {version}")
-        git(root, "push", "origin", tag)
+        try:
+            git(root, "push", "origin", tag)
+        except BichalError:
+            git(root, "tag", "-d", tag)  # or the next try would take it for released, and skip its number
+            raise
         print(f"{mod.name}: pushed {tag} at {head}; the mod's CI now builds it and publishes it as {args.channel}.")
         if args.channel == bichal_release.RELEASE and mod.config.get("publish", {}).get("curseforge_id") \
                 and description_changed(root, bichal_release.last_release(tags)):

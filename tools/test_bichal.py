@@ -1,4 +1,5 @@
 """Offline tests for the bichal tool (python3 -m unittest discover -s tools)."""
+import argparse
 import contextlib
 import hashlib
 import io
@@ -497,6 +498,22 @@ class Releases(ModFixture):
         (self.root / "README.md").write_text("two")
         git("commit", "-qam", "two")
         self.assertTrue(bichal.description_changed(self.root, "v0.9.0"))
+
+    def test_a_tag_that_could_not_be_pushed_is_taken_back(self):
+        def git(*args: str) -> str:
+            return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True).stdout
+        git("init", "-q")
+        for key, value in {"user.name": "t", "user.email": "t@example.com", "commit.gpgsign": "false", "tag.gpgsign": "false",
+                           "remote.origin.url": str(self.root / "nowhere")}.items():
+            git("config", key, value)
+        git("add", "-A")
+        git("commit", "-qm", "one")
+        args = argparse.Namespace(mods=[str(self.root)], channel="beta", push=True)
+        with mock.patch.object(bichal_release, "problems", return_value=[]), \
+                mock.patch.object(bichal.bichal_sync, "plan", return_value=mock.Mock(changes=[])), \
+                self.assertRaisesRegex(BichalError, "git push origin v1.0.0-beta.1"):
+            bichal.cmd_release(args)
+        self.assertEqual(git("tag"), "")
 
     def test_nothing_more_of_a_version_that_is_out(self):
         for channel in bichal_release.CHANNELS:
