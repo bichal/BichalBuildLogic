@@ -383,16 +383,19 @@ class Wiki(ModFixture):
         self.page("Home.md", "[a](Settings.md), [b](./Settings.md#the-screen), [c](Settings), [d](#here), "
                              "[e](https://example.com/x.md), ![i](https://example.com/i.png), `[f](Nope.md)`\n"
                              "```\n[g](Nope.md)\n```\n")
-        self.page("Settings.md", "[Home](Home.md)\n")
+        self.page("Settings.md", "[Home!](Home.md)\n")
         self.assertEqual(bichal_wiki.pages(self.root), {
             "Home.md": "[a](Settings), [b](Settings#the-screen), [c](Settings), [d](#here), "
                        "[e](https://example.com/x.md), ![i](https://example.com/i.png), `[f](Nope.md)`\n"
                        "```\n[g](Nope.md)\n```\n",
-            "Settings.md": "[Home](Home)\n"})
+            "Settings.md": "[Home!](Home)\n"})
 
     def test_a_link_to_no_page_is_an_error(self):
         self.page("Home.md", "[docs](../README.md)\n")
         with self.assertRaisesRegex(BichalError, "Home.md: ../README.md"):
+            bichal_wiki.pages(self.root)
+        self.page("Home.md", "![logo](../media/logo.png)\n")  # the wiki has no such file
+        with self.assertRaisesRegex(BichalError, "Home.md: ../media/logo.png"):
             bichal_wiki.pages(self.root)
 
     def test_only_what_changed_is_written_and_nothing_is_removed(self):
@@ -574,6 +577,8 @@ class Versions(unittest.TestCase):
         self.mod.config["1.21.1"]["game_versions"] = ["1.21.2"]
         with self.assertRaises(BichalError):
             bichal_compat.plan(self.mod, releases)
+        self.mod.config["stonecutter"].update(loaders=["neoforge", "fabric"], fabric_only=["1.21.1"])
+        self.assertEqual(bichal_compat.plan(self.mod, releases), [], "no NeoForge jar to check")
         toml = ('[[dependencies.velox]]\nmodId = "neoforge"\nversionRange = "[21.1,21.2)"\n'
                 '[[dependencies.velox]]\nmodId = "celeris"\nversionRange = "[0.2.0,)"\n'
                 '[[dependencies.velox]]\nmodId = "minecraft"\nversionRange = "[1.21.1,1.21.2)"\n')

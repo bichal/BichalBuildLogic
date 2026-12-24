@@ -238,7 +238,8 @@ jobs:
           java: ${{ needs.plan.outputs.java }}
           cache-key: ${{ needs.plan.outputs.cache-key }}
 
-      - name: Dependencies built from source
+      - &source-dependencies
+        name: Dependencies built from source
         if: needs.plan.outputs.source-deps != '[]'
         uses: ./bichal-build-logic/.github/actions/source-dependencies
         with:
@@ -337,6 +338,7 @@ jobs:
           pattern: native-${{ needs.plan.outputs.mod-id }}-*
           merge-multiple: true
           path: mod
+      - *source-dependencies
 
       # Refuse to publish if the tag disagrees with [mod] version, so v0.2.0
       # can never ship 0.1.0 artifacts.

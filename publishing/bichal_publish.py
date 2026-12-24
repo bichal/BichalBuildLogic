@@ -360,7 +360,9 @@ def lint_readme(readme: str) -> list[str]:
 def find_jars(dist: Path, cfg: ModConfig) -> dict[str, dict[str, Path]]:
     """{build: {"universal": jar, "sources": jar, "<os>": jar}} from the collected jars."""
     found: dict[str, dict[str, Path]] = {}
-    pattern = re.compile(rf"^{re.escape(cfg.mod_id)}-{re.escape(cfg.version)}\+(?P<build>[0-9][^-]*(?:-fabric)?)(?:-(?P<cls>[a-z0-9_]+))?\.jar$")
+    # The longest name first: "1.21.1-fabric" is not the build "1.21.1" with a classifier.
+    builds = "|".join(re.escape(b.name) for b in sorted(cfg.builds, key=lambda b: -len(b.name)))
+    pattern = re.compile(rf"^{re.escape(cfg.mod_id)}-{re.escape(cfg.version)}\+(?P<build>{builds})(?:-(?P<cls>[a-z0-9_]+))?\.jar$")
     for jar in sorted(dist.rglob("*.jar")):
         m = pattern.match(jar.name)
         if not m:
@@ -573,7 +575,8 @@ def publish_github(plan: dict, dry: bool, log, out: Path) -> None:
     sums.write_text("".join(f"{sha256(Path(a))}  {Path(a).name}\n" for a in assets), encoding="utf-8")
     assets.append(str(sums))
     title = f"{plan['mod']['name']} {plan['mod']['version']}"
-    view = subprocess.run(["gh", "release", "view", tag, "--json", "name,body"], capture_output=True, text=True) \
+    repo = ["--repo", plan["mod"]["github"]]  # not that of the directory this runs in
+    view = subprocess.run(["gh", "release", "view", tag, *repo, "--json", "name,body"], capture_output=True, text=True) \
         if not dry else None
     exists = view is not None and view.returncode == 0
     if exists:
@@ -587,10 +590,10 @@ def publish_github(plan: dict, dry: bool, log, out: Path) -> None:
             fill += ["--notes-file", str(notes_file)]
         if fill:
             log(f"github: gh release edit {tag} (fill empty {' and '.join(a[2:] for a in fill[::2])})")
-            subprocess.run(["gh", "release", "edit", tag, *fill], check=True)
-        cmd = ["gh", "release", "upload", tag, "--clobber", *assets]
+            subprocess.run(["gh", "release", "edit", tag, *repo, *fill], check=True)
+        cmd = ["gh", "release", "upload", tag, *repo, "--clobber", *assets]
     else:
-        cmd = ["gh", "release", "create", tag, "--title", title, "--notes-file", str(notes_file), "--verify-tag", *assets]
+        cmd = ["gh", "release", "create", tag, *repo, "--title", title, "--notes-file", str(notes_file), "--verify-tag", *assets]
         if plan["mod"]["release_type"] != "release":
             cmd.append("--prerelease")
     log(f"github: {' '.join(cmd[:4])} ... ({len(assets)} assets)")
@@ -871,7 +874,7 @@ def main(argv: list[str] | None = None) -> int:
 
         errors = check_plan(plan, [] if args.offline else targets)
         for e in errors:
-            print(f"::error::{e}")
+            log(f"::error::{e}")
         if args.command == "check" or errors:
             return 1 if errors else 0
 

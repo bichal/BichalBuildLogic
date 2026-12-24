@@ -34,7 +34,8 @@ Copy `.env.example` to `.env`, which git ignores, and fill in what you use. It e
 | `GH_TOKEN` | GitHub releases made from your machine, instead of `gh auth login` |
 | `BICHAL_MODS_DIR` | where the checkouts of the mods are |
 
-`.env` is read from the current directory, the mod and this repository. A real environment variable wins over it.
+`.env` is read from the current directory and from this repository, and `bichal publish` also reads the mod's. A real
+environment variable wins over it.
 
 ## The list of mods
 

@@ -46,7 +46,7 @@ from pathlib import Path
 
 import bichal_game
 import bichal_versions
-from bichal_mod import MOD_TOML, BichalError, Mod, java_env, java_for
+from bichal_mod import MOD_TOML, NEOFORGE, BichalError, Mod, java_env, java_for
 
 
 def plan(mod: Mod, releases: list[bichal_versions.Release], only: list[str] | None = None) -> list[dict]:
@@ -57,7 +57,7 @@ def plan(mod: Mod, releases: list[bichal_versions.Release], only: list[str] | No
     newest = {r.minecraft: r.stable or r.latest for r in releases}
     builds = []
     for version in mod.stonecutter_versions:
-        if only and version not in only:
+        if only and version not in only or NEOFORGE not in mod.loaders_of(version):
             continue
         block = mod.config.get(version, {})
         own = block.get("minecraft_version", version)

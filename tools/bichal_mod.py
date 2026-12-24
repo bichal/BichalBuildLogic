@@ -146,17 +146,21 @@ class Mod:
             return list(sc["versions"])
         return [v for v in self.available_versions if v not in sc.get("exclude_versions", [])]
 
-    @property
-    def builds(self) -> list[tuple[str, str, str]]:
-        """(name, version, loader) of every build: "1.21.1" on NeoForge, "1.21.1-fabric" on Fabric. The versions in
-        `fabric_only` have no NeoForge one (BichalSettingsPlugin.nodes)."""
+    def loaders_of(self, version: str) -> list[str]:
+        """NeoForge and Fabric, as `[stonecutter] loaders` says; the versions in `fabric_only` have no NeoForge build
+        (BichalSettingsPlugin.nodes)."""
         sc = self.config.get("stonecutter", {})
         loaders = list(sc.get("loaders") or [NEOFORGE])
         unknown = [loader for loader in loaders if loader not in (NEOFORGE, FABRIC)]
         if unknown:
             raise BichalError(f"[stonecutter] loaders {unknown} unknown; use any of {[NEOFORGE, FABRIC]}")
+        return [loader for loader in loaders if not (loader == NEOFORGE and version in sc.get("fabric_only", []))]
+
+    @property
+    def builds(self) -> list[tuple[str, str, str]]:
+        """(name, version, loader) of every build: "1.21.1" on NeoForge, "1.21.1-fabric" on Fabric."""
         return [(v if loader == NEOFORGE else f"{v}-{loader}", v, loader) for v in self.stonecutter_versions
-                for loader in loaders if not (loader == NEOFORGE and v in sc.get("fabric_only", []))]
+                for loader in self.loaders_of(v)]
 
     @property
     def natives(self) -> dict[str, dict]:

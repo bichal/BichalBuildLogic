@@ -82,8 +82,8 @@ jobs:
         if: needs.plan.outputs.source-deps != '[]'
         uses: ./bichal-build-logic/.github/actions/source-dependencies
         with:
+          # All their versions: the one that claims a Minecraft version need not be this jar's (bichal_compat.dependency_build).
           dependencies: ${{ needs.plan.outputs.source-deps }}
-          versions: ${{ matrix.build.version }}
           token: ${{ secrets.BICHAL_SYNC_TOKEN || github.token }}
 
       # With this runner's native libraries, which are not in the repository: the

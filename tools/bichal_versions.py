@@ -18,7 +18,7 @@ import subprocess
 import urllib.request
 from pathlib import Path
 
-from bichal_mod import BUILD_LOGIC, COMMON_TOML, Mod, BichalError, java_for, read_toml, version_order
+from bichal_mod import BUILD_LOGIC, COMMON_TOML, FABRIC, NEOFORGE, Mod, BichalError, java_for, read_toml, version_order
 
 LOCAL_FILE = Path(".bichal") / "versions"
 
@@ -90,7 +90,7 @@ def use(mod: Mod, versions: list[str], switch: bool = True) -> str:
     unknown = [v for v in versions if v not in mod.available_versions]
     if unknown:
         raise BichalError(f"{mod.name} cannot build {unknown}; it can build {mod.available_versions}")
-    first = versions[0]
+    first = versions[0] if NEOFORGE in mod.loaders_of(versions[0]) else f"{versions[0]}-{FABRIC}"
     if switch and active(mod) != first:
         # Stonecutter rewrites the sources for the new active version; it needs
         # every version registered for that, so the subset is written after.
@@ -111,11 +111,11 @@ def use_all(mod: Mod, reset: bool = True) -> str:
 
 def prefetch(mods: list[Mod], versions: list[str] | None) -> list[str]:
     """Downloads and decompiles each version once, through the first mod that
-    can build it; the other mods then find it in the shared Gradle cache."""
+    builds it for NeoForge; the other mods then find it in the shared Gradle cache."""
     wanted = versions or [row["version"] for row in matrix()]
     done, report = set(), []
     for mod in mods:
-        mine = [v for v in wanted if v in mod.available_versions and v not in done]
+        mine = [v for v in wanted if v in mod.available_versions and v not in done and NEOFORGE in mod.loaders_of(v)]
         if not mine:
             continue
         gradlew(mod, f"-Pstonecutter.versions={','.join(mine)}",
@@ -124,7 +124,7 @@ def prefetch(mods: list[Mod], versions: list[str] | None) -> list[str]:
         report.append(f"{mod.name}: prepared {', '.join(mine)}")
     missing = [v for v in wanted if v not in done]
     if missing:
-        report.append(f"no mod builds {', '.join(missing)}")
+        report.append(f"no mod builds {', '.join(missing)} for NeoForge")
     return report
 
 

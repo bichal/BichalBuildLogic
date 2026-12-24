@@ -10,7 +10,8 @@ from pathlib import Path
 
 from bichal_mod import BichalError
 
-_LINK = re.compile(r"(?<!!)\]\(([^)\s]+)\)")
+# Images too: one that is a file of the repository is not there in the wiki either.
+_LINK = re.compile(r"\]\(([^)\s]+)\)")
 _CODE = re.compile(r"(```.*?```|`[^`\n]*`)", re.S)
 
 

@@ -259,7 +259,9 @@ class Plan(unittest.TestCase):
         finally:
             pp.subprocess.run = saved
         edit = [c for c in calls if c[2] == "edit"]
-        self.assertEqual(edit, [["gh", "release", "edit", "v1.2.0", "--title", "Demo 1.2.0"]])
+        repo = ["--repo", self.plan["mod"]["github"]]
+        self.assertEqual(edit, [["gh", "release", "edit", "v1.2.0", *repo, "--title", "Demo 1.2.0"]])
+        self.assertTrue(all(c[4:6] == repo for c in calls), calls)
         self.assertEqual(calls[-1][:4], ["gh", "release", "upload", "v1.2.0"])
 
     def test_missing_site_token_skips_that_site(self):

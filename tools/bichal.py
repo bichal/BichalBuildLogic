@@ -8,7 +8,8 @@
                                    write the shared files (wrapper, settings, CI callers,
                                    licenses, NOTICE, README blocks, .gitignore block)
   bichal check [MOD...|--all]      same, but only report what differs (exit 1 if anything)
-  bichal vendor [MOD...] [NAME]    fetch the third-party sources a mod's [vendor.*] pins (CI does it before building natives)
+  bichal vendor [MOD...] [--only NAME]
+                                   fetch the third-party sources a mod's [vendor.*] pins (CI does it before building natives)
   bichal new DIR --id ID           scaffold a new mod next to bichal-build-logic, then sync it
   bichal release MOD [--push]      tag v<version> (changelog required); CI publishes the tag
   bichal wiki MOD [--to DIR]       write docs/wiki into a checkout of the repository's GitHub wiki
@@ -33,7 +34,7 @@
 
 MOD is a path to a mod checkout or a key from mods.toml (celeris, tessera, ...).
 Settings and tokens come from the environment or from .env (in the current
-directory, the mod, or bichal-build-logic); see .env.example.
+directory or bichal-build-logic; for publish, the mod's too); see .env.example.
 """
 from __future__ import annotations
 

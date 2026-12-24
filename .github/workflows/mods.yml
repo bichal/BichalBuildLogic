@@ -127,18 +127,18 @@ jobs:
         continue-on-error: true
         with:
           repository: ${{ matrix.mod.repo }}
-          token: ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN || github.token }}
+          token: ${{ secrets[matrix.mod.token] || github.token }}
           path: mod
       - name: Repository not readable
         if: steps.checkout.outcome != 'success'
         env:
-          HAS_TOKEN: ${{ secrets.BICHAL_SYNC_TOKEN != '' }}
+          HAS_TOKEN: ${{ secrets[matrix.mod.token] != '' }}
         run: |
           if [ "$HAS_TOKEN" = true ]; then
-            echo "::error::BICHAL_SYNC_TOKEN cannot read ${{ matrix.mod.repo }}. Run this workflow with action 'token' for the reason."
+            echo "::error::${{ matrix.mod.token }} cannot read ${{ matrix.mod.repo }}. Run this workflow with action 'token' for the reason."
             exit 1
           fi
-          echo "::warning::Cannot read ${{ matrix.mod.repo }} without the BICHAL_SYNC_TOKEN secret (see .env.example)."
+          echo "::warning::Cannot read ${{ matrix.mod.repo }} without the ${{ matrix.mod.token }} secret (see .env.example)."
 
       # bichal exits 1 when `check` finds differences and 2 on errors; an
       # error (or any failure while syncing) stops here, before anything is
@@ -202,7 +202,7 @@ jobs:
       dry-run: ${{ 'true' }}
       versions: ${{ inputs.versions }}
     secrets:
-      BICHAL_SYNC_TOKEN: &mod-token ${{ matrix.mod.token == 'PANZER_SYNC_TOKEN' && secrets.PANZER_SYNC_TOKEN || secrets.BICHAL_SYNC_TOKEN }}
+      BICHAL_SYNC_TOKEN: &mod-token ${{ secrets[matrix.mod.token] }}
     permissions:
       contents: write
 
