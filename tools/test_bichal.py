@@ -3,6 +3,8 @@ import hashlib
 import io
 import json
 import os
+import platform
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -217,6 +219,11 @@ class Ci(ModFixture):
         (cmake_dir / "kernel.c").write_text("int x;")
         self.assertNotEqual(key, bichal_ci.plan(load_mod(self.root))["natives-key"])
 
+    def test_natives_key_follows_the_promised_glibc(self):
+        key = bichal_ci.plan(self.mod)["natives-key"]
+        self.mod.natives["demo_native"]["glibc"] = "2.17"
+        self.assertNotEqual(key, bichal_ci.plan(self.mod)["natives-key"], "a build made before was not checked against it")
+
     def upstream(self) -> tuple[str, str]:
         """A local git repository standing in for a third-party library: (url, commit)."""
         repo = self.root.parent / "upstream"
@@ -343,7 +350,10 @@ class Ci(ModFixture):
         library.parent.mkdir(parents=True)
         library.write_bytes(b"x")
         self.assertEqual(bichal_ci.tracked_binaries(self.mod), [])  # there, but not committed
-        subprocess.run(["git", "-C", str(self.root), "add", "-f", "natives"], check=True)
+        model = self.root / "src" / "main" / "resources" / "assets" / "demo" / "models" / "gear.obj"
+        model.parent.mkdir(parents=True)
+        model.write_text("v 0 0 0")
+        subprocess.run(["git", "-C", str(self.root), "add", "-f", "natives", "src"], check=True)
         self.assertEqual(bichal_ci.tracked_binaries(self.mod), ["natives/linux/x86_64/libdemo_native.so"])
         with self.assertRaisesRegex(BichalError, "libdemo_native.so"):
             bichal_ci.plan(self.mod)
@@ -688,6 +698,49 @@ class New(unittest.TestCase):
             self.assertTrue((dest / "LICENSE-AGPL").is_file())
             self.assertIn("Made by **Bichal**", (dest / "README.md").read_text())
             self.assertEqual(bichal_sync.plan(load_mod(dest)).changes, [])
+
+
+@unittest.skipUnless(shutil.which("cc") and shutil.which("nm") and platform.system() == "Linux", "needs a C compiler")
+class JniSymbols(unittest.TestCase):
+    """verify-jni-symbols.sh, on a library built here."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "java").mkdir()
+        (self.root / "natives").mkdir()
+        (self.root / "java" / "Some_Class.java").write_text(
+            "package a_b.c;\nclass Some_Class {\n    static native int do_work(long address);\n}\n")
+
+    def verify(self, *symbols, path=None):
+        code = "".join(f"int {symbol}(void) {{ return 0; }}\n" for symbol in symbols)
+        subprocess.run(["cc", "-shared", "-fPIC", "-x", "c", "-", "-o", str(self.root / "natives" / "libdemo.so")],
+                       input=code, text=True, check=True)
+        return subprocess.run(["sh", str(BUILD_LOGIC / "tools" / "verify-jni-symbols.sh"), str(self.root / "natives"),
+                               str(self.root / "java")], capture_output=True, text=True,
+                              env={**os.environ, **({"PATH": path} if path else {})})
+
+    def test_underscores_are_escaped(self):
+        result = self.verify("Java_a_1b_c_Some_1Class_do_1work")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_symbol_under_another_name(self):
+        result = self.verify("Java_a_1b_c_Some_1Class_doWork")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("missing (declared in Java, not exported):\n    Java_a_1b_c_Some_1Class_do_1work", result.stderr)
+        self.assertIn("stale (exported, not declared in any Java source):\n    Java_a_1b_c_Some_1Class_doWork", result.stderr)
+
+    @unittest.skipIf(shutil.which("llvm-nm"), "finds the one without a version first")
+    def test_tools_with_a_version_in_their_name(self):
+        tools = self.root / "tools"
+        tools.mkdir()
+        llvm_nm = tools / "llvm-nm-18"
+        llvm_nm.write_text("#!/bin/sh\necho 0000 T _Java_a_1b_c_Some_1Class_do_1work\n")
+        llvm_nm.chmod(0o755)
+        (self.root / "natives" / "libdemo.dylib").write_bytes(b"")
+        result = self.verify("Java_a_1b_c_Some_1Class_do_1work", path=f"{tools}{os.pathsep}{os.environ['PATH']}")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class Manifest(unittest.TestCase):

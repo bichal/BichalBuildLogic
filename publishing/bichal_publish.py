@@ -138,6 +138,8 @@ def load_config(root: Path) -> ModConfig:
     loaded: Mod = load_mod(root)
     data = loaded.config
     mod, publish = data["mod"], data.get("publish") or {}
+    if not mod.get("name"):
+        raise PublishError("[mod] name is missing: it is the title on every site")
     side = str(mod.get("side", "BOTH")).upper()
     default_client = "unsupported" if side == "SERVER" else "required"
     default_server = "unsupported" if side == "CLIENT" else "required"
@@ -605,11 +607,12 @@ def publish_modrinth(plan: dict, dry: bool, log, out: Path) -> None:
     if not dry and not token:
         raise PublishError("MODRINTH_TOKEN is not set")
     existing = [] if dry else http_json("GET", f"{MODRINTH_API}/project/{project}/version", token)
-    numbers = {v["version_number"] for v in existing}
+    published = {v["version_number"]: v for v in existing}
     released = {f["version_number"] for f in plan["files"]}
     for f in plan["files"]:
         data = modrinth_payload(plan, f)
-        if f["version_number"] in numbers:
+        already = published.get(f["version_number"])
+        if already:
             log(f"modrinth: {f['version_number']} already published, skipping")
         else:
             log(f"modrinth: create {data['name']} ({', '.join(f['game_versions'])})")
@@ -617,9 +620,10 @@ def publish_modrinth(plan: dict, dry: bool, log, out: Path) -> None:
                 http_multipart(f"{MODRINTH_API}/version", {"data": json.dumps(data)}, {"file": Path(f["universal"])},
                                {"Authorization": token})
         # Only the newest version per Minecraft range stays featured. Also for a file that was published
-        # already: the run that did it may have stopped before this.
+        # already: the run that did it may have stopped before this. What came after it is left alone.
         for old in existing:
             if (old.get("featured") and old["version_number"] not in released
+                    and (not already or old["date_published"] < already["date_published"])
                     and set(old["game_versions"]) <= set(f["game_versions"])
                     and set(old.get("loaders", [])) <= {f["loader"]}):
                 log(f"modrinth: unfeature {old['version_number']}")

@@ -307,13 +307,21 @@ class Modrinth(unittest.TestCase):
             pp.publish_modrinth(self.plan, False, lambda line: None, Path(self.tmp.name))
         return self.calls
 
+    @staticmethod
+    def version(number, id_, games, day, featured=True):
+        return {"version_number": number, "id": id_, "featured": featured, "game_versions": games,
+                "loaders": ["neoforge"], "date_published": f"2026-01-{day:02}T10:00:00.000000Z"}
+
     def test_a_retried_release_finishes_unfeaturing(self):
-        def version(number, id_, games, featured=True):
-            return {"version_number": number, "id": id_, "featured": featured, "game_versions": games, "loaders": ["neoforge"]}
-        self.existing = [version("1.2.0-1.21.(0-1)", "new", ["1.21", "1.21.1"]),
-                         version("1.1.0-1.21.1", "old", ["1.21.1"]),
-                         version("1.0.0-1.21.1", "older", ["1.21.1"], featured=False)]
+        self.existing = [self.version("1.2.0-1.21.(0-1)", "new", ["1.21", "1.21.1"], 3),
+                         self.version("1.1.0-1.21.1", "old", ["1.21.1"], 2),
+                         self.version("1.0.0-1.21.1", "older", ["1.21.1"], 1, featured=False)]
         self.assertEqual(self.publish(), [("PATCH", "old", {"featured": False}), ("POST", "1.2.0-26.(1-2)", None)])
+
+    def test_a_retried_release_leaves_a_newer_one_featured(self):
+        self.existing = [self.version("1.3.0-1.21.1", "newer", ["1.21.1"], 4),
+                         self.version("1.2.0-1.21.(0-1)", "this", ["1.21", "1.21.1"], 3)]
+        self.assertEqual(self.publish(), [("POST", "1.2.0-26.(1-2)", None)])
 
 
 class Errors(unittest.TestCase):

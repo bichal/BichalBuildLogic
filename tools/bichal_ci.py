@@ -77,10 +77,12 @@ _SKIPPED_DIRS = {".git", "build", "out", "__pycache__"}
 
 def natives_key(mod: Mod, matrix: list[dict]) -> str:
     """Cache key of everything CI builds from source under [natives.*]: the
-    build matrix and every file of each library's cmake_dir and
-    ci_linux_script. Unchanged sources reuse the previous build."""
+    build matrix, the glibc each library promises (only a build checks it) and
+    every file of its cmake_dir and ci_linux_script. Unchanged sources reuse
+    the previous build."""
     digest = hashlib.sha256(NATIVES_CACHE_SALT.encode())
     digest.update(json.dumps(matrix, sort_keys=True).encode())
+    digest.update(json.dumps({lib: spec.get("glibc") for lib, spec in mod.natives.items()}, sort_keys=True).encode())
     # What [vendor.*] fetches is part of what gets built: a new pin or patch is a new key.
     for name, spec in sorted(mod.config.get("vendor", {}).items()):
         digest.update(name.encode() + bichal_vendor.fingerprint(mod, spec).encode())
@@ -104,12 +106,13 @@ def natives_key(mod: Mod, matrix: list[dict]) -> str:
 
 def tracked_binaries(mod: Mod) -> list[str]:
     """Compiled files git tracks. CI builds every [natives.*] library with a cmake_dir from source, and one that
-    is committed would end up in the jar in its place; only a library without a cmake_dir comes from the repository."""
+    is committed would end up in the jar in its place; only a library without a cmake_dir comes from the repository.
+    An .obj is not looked at: in a mod it is a model."""
     listed = subprocess.run(["git", "-C", str(mod.root), "ls-files", "-z"], capture_output=True, text=True)
     prebuilt = {native_file(lib, p) for lib, spec in mod.natives.items() if not spec.get("cmake_dir")
                 for p in spec.get("platforms", [])}
     return [f for f in listed.stdout.split("\0")
-            if re.search(r"\.(so|dll|dylib|lib|exp|pdb|a|o|obj|exe)(\.\d+)*$", f) and Path(f).name not in prebuilt]
+            if re.search(r"\.(so|dll|dylib|lib|exp|pdb|a|o|exe)(\.\d+)*$", f) and Path(f).name not in prebuilt]
 
 
 def glibc_errors(mod: Mod, natives: Path) -> list[str]:

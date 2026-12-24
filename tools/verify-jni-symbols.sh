@@ -42,12 +42,13 @@ for root in "$@"; do
         cls=$(basename "$file" .java)
         case $cls in ${CLASS_GLOB:-*}) ;; *) continue ;; esac
         mangled_pkg=$(printf '%s' "$pkg" | sed 's/_/_1/g; s/\./_/g')
-        if [ -n "$mangled_pkg" ]; then prefix="Java_${mangled_pkg}_${cls}"; else prefix="Java_${cls}"; fi
+        mangled_cls=$(printf '%s' "$cls" | sed 's/_/_1/g')
+        if [ -n "$mangled_pkg" ]; then prefix="Java_${mangled_pkg}_${mangled_cls}"; else prefix="Java_${mangled_cls}"; fi
         # A declaration: optional modifiers, `native`, return type, name, `(` -- at the
         # start of the line, so comments and string literals never match.
         grep -E '^[[:space:]]*((public|private|protected|static|final|synchronized|abstract)[[:space:]]+)*native[[:space:]]+[][A-Za-z0-9_<>,. ]+[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(' "$file" \
             | sed -E 's/^(.*[^A-Za-z0-9_])?([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*\(.*$/\2/' \
-            | awk -v p="$prefix" 'NF { print p "_" $0 }'
+            | awk -v p="$prefix" 'NF { gsub(/_/, "_1"); print p "_" $0 }'
     done
 done >> "$tmp/declared"
 
@@ -82,8 +83,12 @@ if ! command -v nm >/dev/null 2>&1; then
 fi
 # First of the given tools on PATH (unversioned name, then llvm-*-N as shipped by apt).
 find_tool() {
-    for tool in "$1" "$1"-*; do
-        if command -v "$tool" >/dev/null 2>&1; then echo "$tool"; return 0; fi
+    if command -v "$1" >/dev/null 2>&1; then echo "$1"; return 0; fi
+    IFS=:  # of the subshell this runs in
+    for dir in $PATH; do
+        for tool in "$dir/$1"-[0-9]*; do
+            if [ -x "$tool" ]; then echo "$tool"; return 0; fi
+        done
     done
     return 1
 }
