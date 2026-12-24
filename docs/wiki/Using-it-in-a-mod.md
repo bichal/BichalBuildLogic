@@ -115,9 +115,12 @@ A site can take days to approve a dependency, and a player without it only gets 
 `offer_download = true` the game starts instead, with this mod off, and the title screen says what is missing or too old.
 One button downloads it to the `mods` folder, and another opens its releases on GitHub.
 
-The file is `<id>-<version>+<build>.jar` of the release `v<version>` of `repo`. The jar has the SHA-256 of the one it was
-compiled against and takes no other. Nothing is downloaded until the player presses the button. The code is generated in
-`<[mod] package>.requiredmods`. The mod does the rest:
+The file is the one for the player's system, `<id>-<version>+<build>-windows.jar` (or `linux`, `macos`) of the release
+`v<version>` of `repo`. On another system, or if that mod has none for each, it is the complete one, without the suffix.
+The jar has the SHA-256 of each and takes no other: the complete one is what it was compiled against, and the rest come
+from the `files` artifact that a mod with [`[publish] platforms`](Publishing.md) has in its Maven repository. Nothing is
+downloaded until the player presses the button. The code is generated in `<[mod] package>.requiredmods`. The mod does the
+rest:
 
 1. For the loader, the dependency becomes optional: an error of its own would stop the game before any code of the mod
    runs. In `neoforge.mods.toml`, `type = "optional"` and no `versionRange`. In `fabric.mod.json`, under `recommends` and

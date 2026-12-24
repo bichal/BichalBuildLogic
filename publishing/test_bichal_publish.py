@@ -216,14 +216,16 @@ class Plan(unittest.TestCase):
                 celeris.name=Celeris
                 celeris.sha256={hashlib.sha256(b"celeris").hexdigest()}
                 celeris.url=https://example.com/celeris.jar
+                celeris.linux.sha256={hashlib.sha256(b"celeris").hexdigest()}
+                celeris.linux.url=https://example.com/celeris-linux.jar
                 """))
         plan = pp.build_plan(self.cfg, root / "build" / "libs", "v1.2.0")
-        self.assertEqual([list(f["downloads"]) for f in plan["files"]], [[], ["celeris"]])
+        self.assertEqual([list(f["downloads"]) for f in plan["files"]], [[], ["celeris", "celeris.linux"]])
         for answer, problem in ({"return_value": b"celeris"}, None), ({"return_value": b"other"}, "is not the celeris that 26.1"), \
                 ({"side_effect": pp.PublishError("HTTP 404")}, "26.1 offers to download celeris: HTTP 404"):
             with mock.patch.object(pp, "http_bytes", **answer):
                 errors = pp.check_plan(plan, sites=["github"])
-            self.assertEqual(len(errors), 1 if problem else 0)
+            self.assertEqual(len(errors), 2 if problem else 0)
             self.assertIn(problem or "", "".join(errors))
         self.assertEqual(pp.check_plan(plan, sites=[]), [])
         # Until that version is out, there is nothing to look for.

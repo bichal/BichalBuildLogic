@@ -3,7 +3,6 @@ package net.bichal.gradle
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.Project
-import org.gradle.api.artifacts.ModuleDependency
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileSystemOperations
@@ -13,6 +12,7 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Nested
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
@@ -20,7 +20,7 @@ import org.gradle.api.tasks.SourceSetContainer
 import org.gradle.api.tasks.TaskAction
 import org.gradle.language.jvm.tasks.ProcessResources
 import java.io.File
-import java.security.MessageDigest
+import java.util.Properties
 import javax.inject.Inject
 
 /**
@@ -52,32 +52,35 @@ object RequiredMods {
         val list = project.tasks.register("requiredModsList", RequiredModsListTask::class.java) {
             description = "Which mods this one needs, and the file of each one."
             modId.set(props.modId)
-            wanted.forEach { add(this, project, props, it) }
+            mods.set(wanted.map { requiredMod(project, props, it) })
             output.set(project.layout.buildDirectory.dir("generated/requiredMods/resources"))
         }
         project.extensions.getByType(SourceSetContainer::class.java).named("main") { java.srcDir(sources) }
         project.tasks.named("processResources", ProcessResources::class.java) { from(list) }
     }
 
-    private fun add(task: RequiredModsListTask, project: Project, props: ModBuildProperties, table: TomlBlockReader.Table) {
+    private fun requiredMod(project: Project, props: ModBuildProperties, table: TomlBlockReader.Table): RequiredModFiles {
         val id = table.path[1]
         fun req(key: String) = table.entries[key] ?: throw GradleException("[bichal] [depends_on.$id] offer_download needs '$key'.")
         val version = req("version")
-        val dependency = project.dependencies.create("${req("artifact").replace("{mc}", props.currentVersion)}:$version@jar") as ModuleDependency
-        // By itself: as the mod sees it, Loom has changed the names in it.
-        task.files.from(project.configurations.detachedConfiguration(dependency))
-        task.ids.add(id)
+        val artifact = "${req("artifact").replace("{mc}", props.currentVersion)}:$version"
         val repository = "https://github.com/${req("repo")}"
-        val file = "$id-$version+${props.currentVersion}.jar"
         val range = table.entries["version_range"] ?: "[$version,)"
-        task.values.putAll(mapOf(
-            "$id.name" to (table.entries["name"] ?: id.replaceFirstChar { it.uppercase() }),
-            "$id.version" to version,
-            "$id.range" to if (props.isFabric) ModPackaging.fabricRange(range) else range,
-            "$id.file" to file,
-            "$id.url" to "$repository/releases/download/v$version/$file",
-            "$id.page" to "$repository/releases",
-        ))
+        // By itself: as the mod sees it, Loom has changed the names in it.
+        fun resolve(notation: String) = project.configurations.detachedConfiguration(project.dependencies.create(notation))
+        return project.objects.newInstance(RequiredModFiles::class.java).apply {
+            this.id.set(id)
+            values.set(mapOf(
+                "name" to (table.entries["name"] ?: id.replaceFirstChar { it.uppercase() }),
+                "version" to version,
+                "range" to if (props.isFabric) ModPackaging.fabricRange(range) else range,
+                "page" to "$repository/releases",
+                "url" to "$repository/releases/download/v$version/$id-$version+${props.currentVersion}.jar",
+            ))
+            jar.from(resolve("$artifact@jar"))
+            // Not every mod has jars for each system, nor did they say so before (PlatformJars.FILES).
+            platforms.from(resolve("$artifact:${PlatformJars.FILES}@properties").incoming.artifactView { isLenient = true }.files)
+        }
     }
 
     /** The sources and languages for one [loader], by path, with the [values] in place. */
@@ -94,14 +97,16 @@ object RequiredMods {
     private fun read(path: String): String =
         (RequiredMods::class.java.getResourceAsStream(path) ?: error("$path is not in the build logic")).use { it.readBytes().decodeToString() }
 
-    /** What the mod reads at runtime (`RequiredMod.read`). */
-    internal fun list(ids: List<String>, files: List<File>, values: Map<String, String>): String {
-        check(ids.size == files.size) { "one file expected for each of $ids, not $files" }
-        val found = ids.zip(files).flatMap { (id, file) ->
-            val sha256 = MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
-            listOf("$id.size" to "${file.length()}", "$id.sha256" to sha256)
+    /** What the mod reads at runtime (`RequiredMod.read`): the complete jar of a mod, and the one for each system in [platforms]. */
+    internal fun describe(id: String, values: Map<String, String>, jar: File, platforms: File?): Map<String, String> = buildMap {
+        values.forEach { (key, value) -> put("$id.$key", value) }
+        putAll(PlatformJars.describe(id, jar))
+        val known = Properties().apply { platforms?.reader()?.use(::load) }
+        for (system in PlatformJars.OPERATING_SYSTEMS) {
+            put("$id.$system.size", known.getProperty("$system.size") ?: continue)
+            put("$id.$system.sha256", known.getProperty("$system.sha256"))
+            put("$id.$system.url", "${values.getValue("url").removeSuffix(".jar")}-$system.jar")
         }
-        return (values + found).toSortedMap().entries.joinToString("") { (key, value) -> "$key=$value\n" }
     }
 }
 
@@ -118,14 +123,22 @@ abstract class RequiredModsSourcesTask @Inject constructor(private val fileSyste
 @CacheableTask
 abstract class RequiredModsListTask @Inject constructor(private val fileSystem: FileSystemOperations) : DefaultTask() {
     @get:Input abstract val modId: Property<String>
-    @get:Input abstract val ids: ListProperty<String>
-    @get:Input abstract val values: MapProperty<String, String>
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val files: ConfigurableFileCollection
+    @get:Nested abstract val mods: ListProperty<RequiredModFiles>
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction
     fun write() = writeAll(fileSystem, output, RequiredMods.languages() +
-            ("META-INF/${modId.get()}.required-mods.properties" to RequiredMods.list(ids.get(), files.files.toList(), values.get())))
+            ("META-INF/${modId.get()}.required-mods.properties" to PlatformJars.properties(mods.get().map {
+                RequiredMods.describe(it.id.get(), it.values.get(), it.jar.singleFile, it.platforms.singleOrNull())
+            }.fold(emptyMap()) { all, mod -> all + mod })))
+}
+
+/** A mod to offer: its complete jar, and the `files` artifact of [PlatformJars] if it has one. */
+abstract class RequiredModFiles {
+    @get:Input abstract val id: Property<String>
+    @get:Input abstract val values: MapProperty<String, String>
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val jar: ConfigurableFileCollection
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val platforms: ConfigurableFileCollection
 }
 
 private fun writeAll(fileSystem: FileSystemOperations, output: DirectoryProperty, files: Map<String, String>) {

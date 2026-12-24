@@ -34,12 +34,17 @@ class RequiredModsTest {
     }
 
     @Test
-    fun `the file is known by its hash`(@TempDir folder: File) {
+    fun `the files are known by their hashes`(@TempDir folder: File) {
         val jar = folder.resolve("celeris.jar").apply { writeText("abc") }
-        assertEquals("""
-            celeris.name=Celeris
-            celeris.sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
-            celeris.size=3
-        """.trimIndent() + "\n", RequiredMods.list(listOf("celeris"), listOf(jar), mapOf("celeris.name" to "Celeris")))
+        val abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        val values = mapOf("name" to "Celeris", "url" to "https://example.com/celeris-1+1.21.1.jar")
+        val complete = mapOf("celeris.name" to "Celeris", "celeris.url" to values["url"], "celeris.size" to "3", "celeris.sha256" to abc)
+        assertEquals(complete, RequiredMods.describe("celeris", values, jar, null))
+
+        val platforms = folder.resolve("files.properties")
+        platforms.writeText(PlatformJars.properties(PlatformJars.describe("windows", jar) + PlatformJars.describe("java", jar)))
+        assertEquals("java.sha256=$abc\njava.size=3\nwindows.sha256=$abc\nwindows.size=3\n", platforms.readText())
+        assertEquals(complete + mapOf("celeris.windows.url" to "https://example.com/celeris-1+1.21.1-windows.jar",
+            "celeris.windows.size" to "3", "celeris.windows.sha256" to abc), RequiredMods.describe("celeris", values, jar, platforms))
     }
 }

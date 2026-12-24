@@ -383,7 +383,8 @@ def sha256(path: Path) -> str:
 
 
 def offered_downloads(jar: Path, mod_id: str) -> dict[str, dict[str, str]]:
-    """The mods this jar offers to download when they are missing (RequiredMods.kt): `url` and `sha256` of each."""
+    """The files this jar offers to download when a mod is missing (RequiredMods.kt), `url` and `sha256` of each: the complete
+    one by the id of the mod, and those for one system by `<id>.<system>`."""
     found: dict[str, dict[str, str]] = {}
     with zipfile.ZipFile(jar) as archive:
         name = f"META-INF/{mod_id}.required-mods.properties"
@@ -425,7 +426,7 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
             "sources": str(build_jars["sources"]) if "sources" in build_jars else None,
             "platforms": {os_: str(build_jars[os_]) for os_ in cfg.platforms if os_ in build_jars},
             "downloads": {dep_id: d for dep_id, d in offered_downloads(universal, cfg.mod_id).items()
-                          if dep_id not in cfg.unreleased} if universal else {},
+                          if dep_id.split(".")[0] not in cfg.unreleased} if universal else {},
         }
         files.append(entry)
 

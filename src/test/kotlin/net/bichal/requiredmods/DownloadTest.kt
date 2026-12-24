@@ -18,7 +18,7 @@ class DownloadTest {
     private val sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }
     private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/file") { it.sendResponseHeaders(200, 0); it.responseBody.use { body -> body.write(content) } }
-        createContext("/moved") { it.responseHeaders.add("Location", "/file"); it.sendResponseHeaders(302, -1); it.close() }
+        createContext("/moved") { it.responseHeaders.add("Location", "/file/demo.jar"); it.sendResponseHeaders(302, -1); it.close() }
         createContext("/gone") { it.sendResponseHeaders(404, -1); it.close() }
         start()
     }
@@ -28,9 +28,9 @@ class DownloadTest {
 
     private fun mod(path: String, size: Int = content.size, sha256: String = this.sha256): RequiredMod {
         val list = Properties()
-        mapOf("name" to "Demo", "version" to "1", "range" to "*", "file" to "demo.jar", "page" to "", "size" to "$size", "sha256" to sha256,
-            "url" to "http://127.0.0.1:${server.address.port}$path").forEach { (key, value) -> list["demo.$key"] = value }
-        return RequiredMod.read(list).single()
+        mapOf("name" to "Demo", "version" to "1", "range" to "*", "page" to "", "size" to "$size", "sha256" to sha256,
+            "url" to "http://127.0.0.1:${server.address.port}$path/demo.jar").forEach { (key, value) -> list["demo.$key"] = value }
+        return RequiredMod.read(list, "").single()
     }
 
     private fun run(mod: RequiredMod): Download = Download(mod).apply { run(folder.resolve("mods").toPath()) }
@@ -44,6 +44,22 @@ class DownloadTest {
         assertEquals(100, download.percent())
         assertEquals(listOf("demo.jar"), files())
         assertEquals(content.toList(), folder.resolve("mods/demo.jar").readBytes().toList())
+    }
+
+    @Test
+    fun `each system has its file, and the others the one for all`() {
+        val list = Properties()
+        for (build in listOf("demo", "demo.windows", "demo.linux")) {
+            list["$build.url"] = "https://example.com/$build.jar"
+            list["$build.size"] = "1"
+            list["$build.sha256"] = build
+        }
+        list["demo.name"] = "Demo"
+        val expected = mapOf("Windows 11" to "demo.windows", "Linux" to "demo.linux", "Mac OS X" to "demo", "FreeBSD" to "demo", "" to "demo")
+        for ((os, build) in expected) {
+            val mod = RequiredMod.read(list, os).single()
+            assertEquals(Triple("demo", "$build.jar", build), Triple(mod.id, mod.file(), mod.sha256))
+        }
     }
 
     @Test

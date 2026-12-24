@@ -55,6 +55,6 @@ public final class RequiredMods {
         } catch (IOException e) {
             throw new IllegalStateException("the jar of " + MOD_NAME + " is damaged", e);
         }
-        return RequiredMod.read(list);
+        return RequiredMod.read(list, System.getProperty("os.name", ""));
     }
 }
