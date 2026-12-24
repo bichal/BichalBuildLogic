@@ -26,7 +26,7 @@ exception: they merge key by key.
 | `bichal.mod` | a mod for several loaders: each project gets the plugin of its loader |
 | `bichal.neoforge-mod` | a NeoForge project (ModDevGradle) |
 | `bichal.fabric-mod` | a Fabric project (Loom) |
-| `bichal.neoforge-mod-example` | an example mod in an `example` branch, built against the mod itself |
+| `bichal.neoforge-mod-example` | an example mod in the folder `example`, built against the mod itself for the active version |
 
 They set up the game, the Java toolchain, the tests, the [JVM modules](#jvm-modules), the
 [native libraries](Native-libraries.md), the metadata and the jars. `buildAndCollect` leaves every jar in
@@ -65,8 +65,9 @@ registers its own runs.
 | `[ci]` | `gradle_tasks` instead of `build buildAndCollect`; `display = true` when they open a game |
 | `[compat]` | [the check on the other versions it claims](Checks-on-real-games.md) |
 
-`neoforge.mods.toml`, `fabric.mod.json` and the mixin configurations are expanded with it: `${mod_<key>}` for every
-`[mod]` key, `${mod_license}`, the version ranges, and `${<dependency>_version_range}`.
+`neoforge.mods.toml` and `fabric.mod.json` are expanded with it: `${mod_<key>}` for every `[mod]` key, `${mod_license}`,
+the version ranges, and `${<dependency>_version_range}`. In a mixin configuration there is only `${java}`, for its
+`compatibilityLevel`.
 
 `icon` (square) and `banner` (wide) are paths in the repository, such as `docs/media/logo.png`. They are packed as
 `assets/<id>/icon.png` and `banner.png`, so the README, the sites and the jar use the same files. The icon goes to

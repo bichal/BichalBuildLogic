@@ -28,12 +28,21 @@ object BichalDiagnostics {
     /** `[21.1,21.2)`, open at either end, or the one version `[21.1]`. */
     private val VERSION_RANGE_PATTERN = Regex("""[\[(][^,]*,[^,]*[])]|\[[^,]+]""")
 
+    /** `[stonecutter] loaders`, NeoForge alone when it does not say. */
+    fun loaders(stonecutter: TomlBlockReader.Table?): List<String> {
+        val declared = TomlBlockReader.parseList(stonecutter?.entries?.get("loaders")).ifEmpty { listOf(BichalSettingsPlugin.NEOFORGE) }
+        val unknown = declared - setOf(BichalSettingsPlugin.NEOFORGE, BichalSettingsPlugin.FABRIC)
+        if (unknown.isNotEmpty()) error("[bichal.settings] [stonecutter] loaders: unknown $unknown (neoforge, fabric).")
+        return declared
+    }
+
     /**
-     * `[stonecutter] fabric_only = [...]`: Minecraft versions NeoForge never released. They get
-     * only their `<version>-fabric` node, and need no NeoForge fields.
+     * Those of [versions] with only a `<version>-fabric` node, which need no NeoForge fields: the Minecraft versions
+     * NeoForge never released, `[stonecutter] fabric_only = [...]`, or all of them in a mod without NeoForge.
      */
-    fun fabricOnlyVersions(stonecutter: TomlBlockReader.Table?): Set<String> =
-        TomlBlockReader.parseList(stonecutter?.entries?.get("fabric_only")).toSet()
+    fun fabricOnlyVersions(stonecutter: TomlBlockReader.Table?, versions: List<String>): Set<String> =
+        if (BichalSettingsPlugin.NEOFORGE !in loaders(stonecutter)) versions.toSet()
+        else TomlBlockReader.parseList(stonecutter?.entries?.get("fabric_only")).toSet()
 
     class Report(val errors: List<String>, val warnings: List<String>) {
         val hasErrors: Boolean get() = errors.isNotEmpty()
@@ -76,7 +85,7 @@ object BichalDiagnostics {
             errors += "[stonecutter] does not declare any active version."
         }
 
-        val fabricOnly = fabricOnlyVersions(TomlBlockReader.find(tables, "stonecutter"))
+        val fabricOnly = fabricOnlyVersions(TomlBlockReader.find(tables, "stonecutter"), activeVersions)
         for (version in activeVersions) {
             val block = TomlBlockReader.find(tables, version)
             if (block == null) {

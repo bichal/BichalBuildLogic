@@ -22,7 +22,8 @@ import java.io.File
  *    `[stonecutter] branches = ["example"]`, and names the root project after
  *    `[mod] name`. With `[stonecutter] loaders = ["neoforge", "fabric"]` every
  *    Minecraft version gets a second node, `<version>-fabric` (the NeoForge
- *    node keeps the plain version name); branches stay NeoForge-only.
+ *    node keeps the plain version name). A branch is one NeoForge project, built
+ *    against the active version.
  *    `-Pbichal.loaders=fabric` builds one loader only.
  * 5. Validates the merged TOML ([BichalDiagnostics]) and reports every problem
  *    at once, before any project configures.
@@ -32,6 +33,25 @@ class BichalSettingsPlugin : Plugin<Settings> {
     companion object {
         const val NEOFORGE = "neoforge"
         const val FABRIC = "fabric"
+
+        /**
+         * Node name -> Minecraft version, in build order: for each version its NeoForge node (the plain
+         * version) and, when the mod builds for Fabric, `<version>-fabric`. [requested] keeps only those
+         * loaders, except for the nodes in [kept]: Stonecutter needs the active and the vcs one registered.
+         */
+        internal fun nodes(
+            versions: List<String>, declared: List<String>, requested: List<String>?, fabricOnly: Set<String>, kept: Set<String>,
+        ): Map<String, String> {
+            fun builds(loader: String, node: String) =
+                loader in declared && (requested == null || loader in requested || node in kept)
+            return buildMap {
+                for (version in versions) {
+                    if (version !in fabricOnly && builds(NEOFORGE, version)) put(version, version)
+                    val fabric = "$version-$FABRIC"
+                    if (builds(FABRIC, fabric)) put(fabric, version)
+                }
+            }
+        }
     }
 
     override fun apply(settings: Settings) {
@@ -53,9 +73,8 @@ class BichalSettingsPlugin : Plugin<Settings> {
         // not reliably fingerprinted, which let an edited TOML build with stale
         // values from the cache. providers.fileContents() is always tracked.
         for (source in listOf(modToml, commonToml)) {
-            settings.providers.fileContents(
-                settings.layout.rootDirectory.file(source.relativeTo(rootDir).invariantSeparatorsPath)
-            ).asBytes.get()
+            // Absolute: a checkout on another drive has no relative path.
+            settings.providers.fileContents(settings.layout.rootDirectory.file(source.absolutePath)).asBytes.get()
         }
 
         TomlMerge.writeIfChanged(mergedToml, TomlMerge.merge(commonToml.readLines(), modToml.readLines()))
@@ -73,17 +92,23 @@ class BichalSettingsPlugin : Plugin<Settings> {
         // out, the active version (always registered) stands in for it.
         val vcsVersion = if (configuredVcs in scVersions) configuredVcs else activeVersion(settings) ?: scVersions.first()
         val branches = TomlBlockReader.parseList(stonecutterTable.entries["branches"])
-        val nodes = nodes(settings, stonecutterTable, scVersions)
+        val loaders = BichalDiagnostics.loaders(stonecutterTable)
+        val fabricOnly = BichalDiagnostics.fabricOnlyVersions(stonecutterTable, scVersions)
+        val vcsNode = if (vcsVersion in fabricOnly) "$vcsVersion-$FABRIC" else vcsVersion
+        val requested = settings.startParameter.projectProperties["bichal.loaders"]
+            ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+        val nodes = nodes(scVersions, loaders, requested, fabricOnly, setOfNotNull(activeNode(settings), vcsNode))
 
         branches.forEach { settings.include(":$it") }
         val stonecutter = settings.extensions.getByType(StonecutterSettingsExtension::class.java)
         stonecutter.create(settings.rootProject) {
             versions(nodes)
-            this.vcsVersion.set(vcsVersion)
+            this.vcsVersion.set(vcsNode)
         }
         for (branch in branches) {
             stonecutter.create(settings.project(":$branch")) {
-                versions(scVersions)
+                // Only what is there already: any other version would add its NeoForge node to the mod itself.
+                versions(scVersions.filter { it in nodes })
                 this.vcsVersion.set(vcsVersion)
             }
         }
@@ -93,30 +118,6 @@ class BichalSettingsPlugin : Plugin<Settings> {
         }
 
         BichalDiagnostics.validate(rootDir, mergedToml, scVersions).renderAndMaybeFail(rootDir.name)
-    }
-
-    /**
-     * Node name -> Minecraft version, in build order: for each version its
-     * NeoForge node (the plain version) and, when the mod builds for Fabric,
-     * `<version>-fabric`. `-Pbichal.loaders=a,b` keeps only those loaders (the
-     * NeoForge node of the active version always stays: Stonecutter needs it).
-     */
-    private fun nodes(settings: Settings, stonecutter: TomlBlockReader.Table, versions: List<String>): Map<String, String> {
-        val declared = TomlBlockReader.parseList(stonecutter.entries["loaders"]).ifEmpty { listOf(NEOFORGE) }
-        val unknown = declared.filterNot { it == NEOFORGE || it == FABRIC }
-        if (unknown.isNotEmpty()) error("[bichal.settings] [stonecutter] loaders: unknown $unknown (neoforge, fabric).")
-        val requested = settings.startParameter.projectProperties["bichal.loaders"]
-            ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
-        val loaders = requested?.let { r -> declared.filter { it in r } } ?: declared
-        val active = activeVersion(settings)
-        val fabricOnly = BichalDiagnostics.fabricOnlyVersions(stonecutter)
-        return buildMap {
-            for (version in versions) {
-                val neoforge = NEOFORGE in loaders && version !in fabricOnly
-                if (neoforge || version == active) put(version, version)
-                if (FABRIC in loaders) put("$version-$FABRIC", version)
-            }
-        }
     }
 
     /**
@@ -179,8 +180,11 @@ class BichalSettingsPlugin : Plugin<Settings> {
         return available.filter { it in versions || it == active }
     }
 
-    /** `stonecutter active "<v>"` from stonecutter.gradle.kts. */
-    private fun activeVersion(settings: Settings): String? {
+    /** The Minecraft version of the [activeNode]. */
+    private fun activeVersion(settings: Settings): String? = activeNode(settings)?.removeSuffix("-$FABRIC")
+
+    /** `stonecutter active "<node>"` from stonecutter.gradle.kts: a version, or `<version>-fabric`. */
+    private fun activeNode(settings: Settings): String? {
         val script = settings.layout.rootDirectory.file("stonecutter.gradle.kts")
         val text = settings.providers.fileContents(script).asText.orNull ?: return null
         return Regex("""^stonecutter active "([^"]+)"""", RegexOption.MULTILINE).find(text)?.groupValues?.get(1)

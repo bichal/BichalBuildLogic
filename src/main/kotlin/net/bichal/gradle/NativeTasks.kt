@@ -43,7 +43,9 @@ object NativeTasks {
                 dependsOn(builds.values)
             }
         }
-        if (buildFirst) project.tasks.named("checkNatives") { dependsOn(builds.values) }
+        for (reader in listOf("checkNatives", "collectNatives")) {
+            project.tasks.named(reader) { if (buildFirst) dependsOn(builds.values) else mustRunAfter(builds.values) }
+        }
 
         specs.filter { it.headersDir != null }.forEach { headers(root, props, it) }
         val checks = specs.filter { it.jniClasses != null }.map { spec ->
