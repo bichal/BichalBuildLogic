@@ -69,7 +69,8 @@ class Client:
         env = java_env(self.java)
         # 26.3+ opens its window through SDL3, whose GLX visual matching finds nothing on
         # Xvfb + Mesa; EGL (what Mesa offers there anyway) works. GLFW-era versions ignore it.
-        env.setdefault("SDL_VIDEO_FORCE_EGL", "1")
+        if platform.system() == "Linux":
+            env.setdefault("SDL_VIDEO_FORCE_EGL", "1")
         return env
 
 
@@ -102,10 +103,12 @@ def install(store: Path, loader: str, java: int, work: Path) -> str:
 
 def allowed(rules: list[dict]) -> bool:
     """Whether the launcher's rules let something in on this system. Nothing that needs a feature (a demo, a window size) is."""
+    here = {"Linux": "linux", "Windows": "windows", "Darwin": "osx"}.get(platform.system(), "")
+    machine = platform.machine().lower().replace("amd64", "x86_64")
     allow = not rules
     for rule in rules:
         system = rule.get("os", {})
-        if system.get("name", "linux") == "linux" and system.get("arch", "") in ("", platform.machine()) \
+        if system.get("name", here) == here and system.get("arch", "") in ("", machine) \
                 and "version" not in system and not rule.get("features"):
             allow = rule["action"] == "allow"
     return allow

@@ -127,6 +127,17 @@ class Launcher(GameTest):
         for absent in ("--demo", "XstartOnFirstThread", "macos", "${"):
             self.assertNotIn(absent, command)
 
+    def test_the_files_of_each_system(self):
+        def allowed(system: str, machine: str, **on) -> bool:
+            with mock.patch.multiple(bichal_launcher.platform, system=lambda: system, machine=lambda: machine):
+                return bichal_launcher.allowed([{"action": "allow", "os": on}])
+
+        systems = {"Linux": "linux", "Windows": "windows", "Darwin": "osx"}
+        for system in systems:
+            self.assertEqual([name for name in systems.values() if allowed(system, "x86_64", name=name)], [systems[system]])
+        self.assertTrue(allowed("Windows", "AMD64", arch="x86_64"))
+        self.assertFalse(allowed("Windows", "AMD64", arch="x86"))
+
     def test_a_loader_on_top(self):
         client, fetched = self.client(lambda root, work: bichal_launcher.Client.of(
             root, work, "1.20.1", "fabric-0.19.5", 17, [], jvm_args=["-Dx=$y"], program_args=["--quickPlayMultiplayer", "localhost"]))
