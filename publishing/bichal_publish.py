@@ -115,6 +115,7 @@ class ModConfig:
     builds: list[Build]
     branch: str
     unreleased: list[str] = dataclasses.field(default_factory=list)  # mods it needs a version of that is not out yet
+    offered: list[str] = dataclasses.field(default_factory=list)  # mods it offers to download
     source_url: str = ""
     issues_url: str = ""
 
@@ -199,6 +200,7 @@ def load_config(root: Path) -> ModConfig:
         builds=builds,
         branch=publish.get("branch", "main"),
         unreleased=list(bichal_release.unreleased(loaded)),
+        offered=[dep_id for dep_id, dep in loaded.depends_on.items() if dep.get("offer_download")],
         # Project links on Modrinth; "" leaves one out (a private repository has none to show).
         source_url=str(publish.get("source_url", f"https://github.com/{github}")),
         issues_url=str(publish.get("issues_url", mod.get("issues", ""))),
@@ -383,8 +385,8 @@ def sha256(path: Path) -> str:
 
 
 def offered_downloads(jar: Path, mod_id: str) -> dict[str, dict[str, str]]:
-    """The files this jar offers to download when a mod is missing (RequiredMods.kt), `url` and `sha256` of each: the complete
-    one by the id of the mod, and those for one system by `<id>.<system>`."""
+    """The files this jar offers to download when a mod is missing (RequiredMods.kt), `url`, `size` and `sha256` of each: the
+    complete one by the id of the mod, and those for one system by `<id>.<system>`."""
     found: dict[str, dict[str, str]] = {}
     with zipfile.ZipFile(jar) as archive:
         name = f"META-INF/{mod_id}.required-mods.properties"
@@ -392,7 +394,7 @@ def offered_downloads(jar: Path, mod_id: str) -> dict[str, dict[str, str]]:
             for line in archive.read(name).decode().splitlines():
                 key, value = line.split("=", 1)
                 dep_id, field = key.rsplit(".", 1)
-                if field in ("url", "sha256"):
+                if field in ("url", "size", "sha256"):
                     found.setdefault(dep_id, {})[field] = value
     return found
 
@@ -436,6 +438,7 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
                 "client_side": cfg.client_side, "server_side": cfg.server_side},
         "tag": tag,
         "platforms": cfg.platforms,
+        "offered": [dep_id for dep_id in cfg.offered if dep_id not in cfg.unreleased],
         "changelog": bichal_release.changelog_text(cfg.root, cfg.version, cfg.issues_url),
         "readme_warnings": lint_readme(readme),
         "modrinth": {
@@ -473,6 +476,8 @@ def check_plan(plan: dict, sites: list[str]) -> list[str]:
         absent = [p for p in plan["platforms"] if p not in f["platforms"]] + ([] if f["sources"] else ["sources"])
         if absent:
             errors.append(f"no {'/'.join(absent)} jar built for {f['build']}")
+        errors.extend(f"the jar for {f['build']} does not say where to download {dep_id}"
+                      for dep_id in plan["offered"] if dep_id not in f["downloads"])
     names = [f["version_number"] for f in plan["files"]]
     if len(set(names)) != len(names):
         errors.append(f"duplicate version numbers {names}: give each build distinct game_versions")
@@ -497,7 +502,8 @@ def check_plan(plan: dict, sites: list[str]) -> list[str]:
         for f in plan["files"]:
             for dep_id, download in f["downloads"].items():
                 try:
-                    if hashlib.sha256(http_bytes("GET", download["url"], {})).hexdigest() != download["sha256"]:
+                    data = http_bytes("GET", download["url"], {})
+                    if (str(len(data)), hashlib.sha256(data).hexdigest()) != (download["size"], download["sha256"]):
                         errors.append(f"{download['url']} is not the {dep_id} that {f['build']} was built with")
                 except PublishError as e:
                     errors.append(f"{f['build']} offers to download {dep_id}: {e}")

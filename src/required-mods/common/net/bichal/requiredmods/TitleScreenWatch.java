@@ -3,23 +3,24 @@ package net.bichal.requiredmods;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 
-/** Puts {@link RequiredModsScreen} over the first title screen. */
+/**
+ * Puts {@link RequiredModsScreen} over the title screen, once. If another mod has such a window there already, after the
+ * player closes it.
+ */
 final class TitleScreenWatch {
 
-    private Screen title;
+    private Screen current;
     private boolean shown;
 
     void opened(Screen screen) {
-        if (screen instanceof TitleScreen) {
-            title = screen;
-        }
+        current = screen;
     }
 
     /** Not from within {@link #opened}, which a screen that is still opening calls. */
     void tick() {
-        if (title != null && !shown) {
+        if (!shown && current instanceof TitleScreen) {
             shown = true;
-            RequiredModsScreen.show(new RequiredModsScreen(title));
+            RequiredModsScreen.show(new RequiredModsScreen(current));
         }
     }
 }

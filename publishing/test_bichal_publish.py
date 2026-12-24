@@ -214,6 +214,8 @@ class Plan(unittest.TestCase):
         with zipfile.ZipFile(root / "build" / "libs" / "1.2.0" / "demo-1.2.0+26.1.jar", "a") as z:
             z.writestr("META-INF/demo.required-mods.properties", textwrap.dedent(f"""\
                 celeris.name=Celeris
+                celeris.size=7
+                celeris.linux.size=7
                 celeris.sha256={hashlib.sha256(b"celeris").hexdigest()}
                 celeris.url=https://example.com/celeris.jar
                 celeris.linux.sha256={hashlib.sha256(b"celeris").hexdigest()}
@@ -228,9 +230,13 @@ class Plan(unittest.TestCase):
             self.assertEqual(len(errors), 2 if problem else 0)
             self.assertIn(problem or "", "".join(errors))
         self.assertEqual(pp.check_plan(plan, sites=[]), [])
+        self.cfg.offered = ["celeris"]
+        self.assertEqual(pp.check_plan(pp.build_plan(self.cfg, root / "build" / "libs", "v1.2.0"), sites=[]),
+                         ["the jar for 1.21.1 does not say where to download celeris"])
         # Until that version is out, there is nothing to look for.
         self.cfg.unreleased = ["celeris"]
         self.assertEqual(pp.build_plan(self.cfg, root / "build" / "libs", "v1.2.0")["files"][1]["downloads"], {})
+        self.assertEqual(pp.check_plan(pp.build_plan(self.cfg, root / "build" / "libs", "v1.2.0"), sites=[]), [])
 
     def test_sides(self):
         self.assertEqual(self.plan["mod"]["client_side"], "required")

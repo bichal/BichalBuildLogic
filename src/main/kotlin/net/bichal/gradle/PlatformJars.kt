@@ -108,7 +108,7 @@ object PlatformJars {
 @CacheableTask
 abstract class PlatformFilesTask : DefaultTask() {
     @get:Input abstract val platforms: ListProperty<String>
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val jars: ConfigurableFileCollection
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) abstract val jars: ConfigurableFileCollection
     @get:OutputFile abstract val output: RegularFileProperty
 
     @TaskAction

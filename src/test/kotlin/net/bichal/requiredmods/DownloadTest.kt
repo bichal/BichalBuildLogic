@@ -6,8 +6,11 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.util.Properties
+import kotlin.concurrent.thread
 
 class DownloadTest {
 
@@ -26,10 +29,10 @@ class DownloadTest {
     @AfterEach
     fun stop() = server.stop(0)
 
-    private fun mod(path: String, size: Int = content.size, sha256: String = this.sha256): RequiredMod {
+    private fun mod(path: String, size: Int = content.size, sha256: String = this.sha256, port: Int = server.address.port): RequiredMod {
         val list = Properties()
         mapOf("name" to "Demo", "version" to "1", "range" to "*", "page" to "", "size" to "$size", "sha256" to sha256,
-            "url" to "http://127.0.0.1:${server.address.port}$path/demo.jar").forEach { (key, value) -> list["demo.$key"] = value }
+            "url" to "http://127.0.0.1:$port$path/demo.jar").forEach { (key, value) -> list["demo.$key"] = value }
         return RequiredMod.read(list, "").single()
     }
 
@@ -69,9 +72,24 @@ class DownloadTest {
             mod("/file", sha256 = "0".repeat(64)) to "not the file it should be",
             mod("/file", size = 1000) to "not the file it should be", // stops soon after, however much there is
         )) {
-            val download = run(mod)
-            assertEquals(Download.State.FAILED to problem, download.state() to download.problem())
-            assertEquals(emptyList<String>(), files())
+            failsWith(problem, mod)
         }
+    }
+
+    @Test
+    fun `half a file is none`() = ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { half ->
+        thread {
+            half.accept().use {
+                it.getInputStream().bufferedReader().lineSequence().first(String::isEmpty) // the request
+                it.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: ${content.size}\r\n\r\n".toByteArray() + content.copyOf(1000))
+            }
+        }
+        failsWith("Premature EOF", mod("/file", port = half.localPort))
+    }
+
+    private fun failsWith(problem: String, mod: RequiredMod) {
+        val download = run(mod)
+        assertEquals(Download.State.FAILED to problem, download.state() to download.problem())
+        assertEquals(emptyList<String>(), files())
     }
 }

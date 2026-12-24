@@ -103,8 +103,9 @@ object RequiredMods {
         putAll(PlatformJars.describe(id, jar))
         val known = Properties().apply { platforms?.reader()?.use(::load) }
         for (system in PlatformJars.OPERATING_SYSTEMS) {
-            put("$id.$system.size", known.getProperty("$system.size") ?: continue)
-            put("$id.$system.sha256", known.getProperty("$system.sha256"))
+            val size = known.getProperty("$system.size") ?: continue
+            put("$id.$system.sha256", known.getProperty("$system.sha256") ?: continue)
+            put("$id.$system.size", size)
             put("$id.$system.url", "${values.getValue("url").removeSuffix(".jar")}-$system.jar")
         }
     }
