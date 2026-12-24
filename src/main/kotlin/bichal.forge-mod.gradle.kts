@@ -14,7 +14,12 @@ plugins {
 val modProps = extensions.getByType(BichalModExtension::class.java).props
 
 legacyForge {
-    version = modProps.neoVersion
+    enable {
+        forgeVersion = modProps.neoVersion
+        // By default the game is not compiled again in CI. The jar then has Forge's signature, which does not fit its
+        // classes any more, so that no test can load them, and parameters all named "o", which javac takes for a clash.
+        isDisableRecompilation = false
+    }
     ModDevBuild.configure(project, this)
 }
 
