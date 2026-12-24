@@ -118,15 +118,22 @@ object ModPackaging {
         }
     }
 
+    /** Fills in the loader's metadata with the values of [node], the project of one version: this one, or for an example mod the mod's. */
+    fun metadata(project: Project, node: Project, props: ModBuildProperties, tables: List<TomlBlockReader.Table>) {
+        project.tasks.named("processResources", ProcessResources::class.java) {
+            val values = modsTomlProperties(node, props, tables)
+            values.forEach { (key, value) -> inputs.property(key, value) }
+            filesMatching("META-INF/neoforge.mods.toml") { expand(values) }
+            filesMatching("fabric.mod.json") { expand(values) }
+        }
+    }
+
     fun resources(project: Project, props: ModBuildProperties, tables: List<TomlBlockReader.Table>) {
+        metadata(project, project, props, tables)
         val legal = legalFiles(project)
         val images = images(project, tables)
         project.tasks.named("processResources", ProcessResources::class.java) {
             duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-            val values = modsTomlProperties(project, props, tables)
-            values.forEach { (key, value) -> inputs.property(key, value) }
-            filesMatching("META-INF/neoforge.mods.toml") { expand(values) }
-            filesMatching("fabric.mod.json") { expand(values) }
             // Each loader's jar carries only its own metadata.
             if (props.isFabric) exclude("META-INF/neoforge.mods.toml") else exclude("fabric.mod.json")
             val mixinJava = "JAVA_${props.requiredJava.majorVersion}"

@@ -20,7 +20,10 @@ dependencies {
 extensions.configure<NeoForgeExtension> {
     mods {
         create(modProps.modId) {
-            sourceSet(project(":${modProps.currentVersion}").sourceSets.main.get())
+            val mod = project(":${modProps.currentVersion}").sourceSets
+            sourceSet(mod.main.get())
+            // Its [jvm.modules.*] too, as in its own runs: without them it would run its fallbacks.
+            modProps.jvmModules.values.filter { it.addToRuntime }.forEach { module -> mod.findByName(module.name)?.let { sourceSet(it) } }
         }
         create("${modProps.modId}_example") {
             sourceSet(sourceSets.main.get())

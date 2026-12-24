@@ -23,7 +23,7 @@ import java.io.File
  *    `[mod] name`. With `[stonecutter] loaders = ["neoforge", "fabric"]` every
  *    Minecraft version gets a second node, `<version>-fabric` (the NeoForge
  *    node keeps the plain version name). A branch is one NeoForge project, built
- *    against the active version.
+ *    against `vcs_version`.
  *    `-Pbichal.loaders=fabric` builds one loader only.
  * 5. Validates the merged TOML ([BichalDiagnostics]) and reports every problem
  *    at once, before any project configures.

@@ -26,7 +26,7 @@ exception: they merge key by key.
 | `bichal.mod` | a mod for several loaders: each project gets the plugin of its loader |
 | `bichal.neoforge-mod` | a NeoForge project (ModDevGradle) |
 | `bichal.fabric-mod` | a Fabric project (Loom) |
-| `bichal.neoforge-mod-example` | an example mod in the folder `example`, built against the mod itself for the active version |
+| `bichal.neoforge-mod-example` | an example mod in the folder `example`, built against the mod itself for `vcs_version`. Its `neoforge.mods.toml` is filled in with the mod's values too |
 
 They set up the game, the Java toolchain, the tests, the [JVM modules](#jvm-modules), the
 [native libraries](Native-libraries.md), the metadata and the jars. `buildAndCollect` leaves every jar in

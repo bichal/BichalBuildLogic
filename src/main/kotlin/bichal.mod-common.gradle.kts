@@ -191,8 +191,8 @@ dependencies {
 // Packaging every mod shares (see ModPackaging): [depends_on.*] dependencies,
 // neoforge.mods.toml / mixin expansion, legal files in every jar, natives,
 // buildAndCollect and the per-system jars of [publish] platforms.
+val mergedTables = TomlBlockReader.parse(rootProject.file("stonecutter.properties.toml"))
 if (hasStonecutterExtension) {
-    val mergedTables = TomlBlockReader.parse(rootProject.file("stonecutter.properties.toml"))
     ModPackaging.dependencies(project, modProps, mergedTables)
     ModPackaging.modMenu(project, modProps, mergedTables)
     ModPackaging.resources(project, modProps, mergedTables)
@@ -202,6 +202,9 @@ if (hasStonecutterExtension) {
 
     tasks.named("compileJava") { dependsOn("stonecutterGenerate") }
     tasks.named("compileTestJava") { dependsOn("stonecutterGenerateTest") }
+} else {
+    // An example mod has the versions and the license of its mod.
+    ModPackaging.metadata(project, project(":${modProps.currentVersion}"), modProps, mergedTables)
 }
 
 configurations {
