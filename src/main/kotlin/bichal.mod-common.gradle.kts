@@ -201,7 +201,7 @@ if (hasStonecutterExtension) {
     RequiredMods.register(project, modProps, mergedTables)
     ModPackaging.jars(project, modProps)
     NativeTasks.register(project, modProps)
-    PlatformJars.register(project, modProps.publishPlatforms, modProps.modVersion)
+    PlatformJars.register(project, modProps.publishPlatforms)
 
     tasks.named("compileJava") { dependsOn("stonecutterGenerate") }
     tasks.named("compileTestJava") { dependsOn("stonecutterGenerateTest") }

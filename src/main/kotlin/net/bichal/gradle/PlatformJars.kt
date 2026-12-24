@@ -8,6 +8,7 @@ import org.gradle.api.provider.ListProperty
 import org.gradle.api.publish.PublishingExtension
 import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.Copy
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputFile
@@ -28,8 +29,8 @@ import java.security.MessageDigest
  * platforms = ["windows", "linux", "macos", "java"]
  * ```
  *
- * Each `<os>Jar` task writes `<mod>-<version>-<os>.jar` next to the universal
- * jar in `build/libs/<mod version>/`: the same jar with only that OS's
+ * Each `<os>Jar` task writes `<mod>-<version>-<os>.jar`, which `buildAndCollect` puts next
+ * to the universal jar in `build/libs/<mod version>/`: the same jar with only that OS's
  * `natives/<os>-<arch>/` directories (every architecture of it). `java` keeps
  * no native library at all, for the pure-Java fallbacks everywhere. Entries
  * keep the universal jar's order, so META-INF/MANIFEST.MF stays first.
@@ -45,7 +46,7 @@ object PlatformJars {
     /** Classifier of the Maven artifact with `<platform>.size` and `<platform>.sha256` of each jar. */
     const val FILES = "files"
 
-    fun register(project: Project, platforms: List<String>, modVersion: String) {
+    fun register(project: Project, platforms: List<String>) {
         if (platforms.isEmpty()) {
             return
         }
@@ -53,7 +54,6 @@ object PlatformJars {
         require(unknown.isEmpty()) { "[publish] platforms $unknown are not supported; use any of $SUPPORTED" }
 
         val jar = project.tasks.named(ModPackaging.releaseJar(project), AbstractArchiveTask::class.java)
-        val outDir = project.rootProject.layout.buildDirectory.dir("libs/$modVersion")
         val tasks = platforms.map { platform ->
             project.tasks.register("${platform}Jar", Zip::class.java) {
                 group = "build"
@@ -64,7 +64,7 @@ object PlatformJars {
                 archiveVersion.set(jar.flatMap { it.archiveVersion })
                 archiveClassifier.set(platform)
                 archiveExtension.set("jar")
-                destinationDirectory.set(outDir)
+                destinationDirectory.set(project.layout.buildDirectory.dir("platformJars"))
                 from(project.zipTree(jar.flatMap { it.archiveFile })) {
                     if (platform == "java") {
                         exclude("natives/**")
@@ -79,7 +79,7 @@ object PlatformJars {
             description = "Builds the per-system jars declared in [publish] platforms."
             dependsOn(tasks)
         }
-        project.tasks.matching { it.name == "buildAndCollect" }.configureEach { dependsOn("platformJars") }
+        project.tasks.named("buildAndCollect", Copy::class.java) { from(tasks) }
 
         val files = project.tasks.register("platformFiles", PlatformFilesTask::class.java) {
             description = "Size and SHA-256 of the per-system jars."
