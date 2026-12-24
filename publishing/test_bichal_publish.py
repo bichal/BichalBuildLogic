@@ -363,6 +363,18 @@ class Modrinth(unittest.TestCase):
                          self.version("1.0.0-1.21.1", "older", ["1.21.1"], 1, featured=False)]
         self.assertEqual(self.publish(), [("PATCH", "old", {"featured": False}), ("POST", "1.2.0-26.(1-2)", None)])
 
+    def test_the_project_gets_the_mods_summary_with_its_description(self):
+        root = Path(self.tmp.name)
+        toml = root / "mod.stonecutter.properties.toml"
+        with mock.patch.object(pp, "http_json", lambda method, url, token, body: self.calls.append((method, url.rsplit("/", 1)[-1], body))), \
+                mock.patch.dict(os.environ, {"MODRINTH_TOKEN": "t"}):
+            pp.sync_modrinth(pp.load_config(root), "body", False, lambda line: None)
+            toml.write_text(toml.read_text().replace('name = "Demo"', 'name = "Demo"\ndescription = "Does things."'))
+            pp.sync_modrinth(pp.load_config(root), "body", False, lambda line: None)
+        self.assertEqual([call[:2] for call in self.calls], [("PATCH", "AAAA")] * 2)
+        self.assertNotIn("description", self.calls[0][2])  # nothing to say: the one on the site stays
+        self.assertEqual((self.calls[1][2]["body"], self.calls[1][2]["description"]), ("body", "Does things."))
+
     def test_a_retried_release_leaves_a_newer_one_featured(self):
         self.existing = [self.version("1.3.0-1.21.1", "newer", ["1.21.1"], 4),
                          self.version("1.2.0-1.21.(0-1)", "this", ["1.21", "1.21.1"], 3)]

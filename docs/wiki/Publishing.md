@@ -26,6 +26,9 @@ For each site the publisher then:
 | Layout HTML (`<div align>`, `style=`) | partly | partly | unwrapped/dropped; table alignment kept |
 | Updated by | git | `mod-description.yml` on the tag of each release (README pushes only render it) | `bichal publish curseforge`, and paste: see below |
 
+The summary, the line under the name in lists of projects, is `[mod] description`: the same one the game shows in its list of
+mods. Modrinth gets it with the description, and has room for 255 characters. On CurseForge and GitHub it is changed by hand.
+
 CurseForge has no API for descriptions ([asked for](https://curseforge.ideas.aha.io/ideas/CF-I-6366)), and its
 [terms](https://overwolf.com/legal/client/terms) (7.2) forbid "any robot, spider, crawler, scraper, or other automated means to
 access" the platform otherwise. So nothing here signs in as you: a program that did would put the account, and its mods, at risk.
@@ -88,7 +91,7 @@ the tag gives its checkout the version of the tag.
 | Maven repository | `<release>` and `<latest>` | `<latest>` only |
 | Changelog | `docs/changelogs/<version>.md` | its own if there is one (`0.5.0-beta.1.md`), else that of the version; under a warning either way |
 | Description in the game's list of mods | `[mod] description` | the same, after `BETA:` or `ALPHA:` and the warning |
-| Description on Modrinth, wiki | updated | left as they are |
+| Description and summary on Modrinth, wiki | updated | left as they are |
 | Dependencies with `ci_build_from_source` | refused: release them first | the last alpha or beta of them in their `maven` |
 
 The warnings are in `[trial_warnings]` of `common.stonecutter.properties.toml`, one for betas and a sterner one for alphas.

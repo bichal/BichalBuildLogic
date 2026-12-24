@@ -16,7 +16,7 @@ Commands (all write only under --out unless they publish):
   preview    render plan.json as local HTML pages: Modrinth page, CurseForge page,
              GitHub release, upload table. Nothing leaves the machine.
   publish    upload a plan: --targets github,modrinth,curseforge (each one optional)
-  sync       push the description to Modrinth
+  sync       push the description and the summary ([mod] description) to Modrinth
   curseforge put the description in the clipboard and open CurseForge's editor to paste it:
              there is no API for it, and its terms forbid a program that signs in instead
 
@@ -125,6 +125,7 @@ class ModConfig:
     source_url: str = ""
     issues_url: str = ""
     warning: str = ""  # of an alpha or beta
+    summary: str = ""  # [mod] description: the line under the name in lists of projects
 
     @property
     def release_type(self) -> str:
@@ -215,6 +216,7 @@ def load_config(root: Path) -> ModConfig:
         source_url=str(publish.get("source_url", f"https://github.com/{github}")),
         issues_url=issues_url,
         warning=bichal_release.trial_warning(loaded, str(loaded.version), issues_url),
+        summary=str(mod.get("description", "")),
     )
 
 
@@ -799,8 +801,8 @@ def sync_modrinth(cfg: ModConfig, body: str, dry: bool, log) -> None:
         return
     patch = {"body": body, "client_side": cfg.client_side, "server_side": cfg.server_side}
     links = {"source_url": cfg.source_url, "issues_url": cfg.issues_url}
-    patch.update({k: v for k, v in links.items() if v})
-    log(f"modrinth: PATCH project {cfg.modrinth_id} (body {len(body)} chars, client {cfg.client_side}, "
+    patch.update({k: v for k, v in {"description": cfg.summary, **links}.items() if v})
+    log(f"modrinth: PATCH project {cfg.modrinth_id} (body {len(body)} chars, summary {len(cfg.summary)}, client {cfg.client_side}, "
         f"server {cfg.server_side}" + "".join(f", {k} {v}" for k, v in links.items() if v) + ")")
     if not dry:
         token = os.environ.get("MODRINTH_TOKEN")
