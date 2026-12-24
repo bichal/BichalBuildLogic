@@ -57,7 +57,7 @@ data class ModBuildProperties(
     val publishPlatforms: List<String> = emptyList(),
     /** "neoforge", "forge" up to Minecraft 1.20.1, or "fabric" (nodes named `<version>-fabric`). */
     val loader: String = BichalSettingsPlugin.NEOFORGE,
-    /** Fabric only: `[fabric] loader_version` and the version's `fabric_api_version`. */
+    /** Fabric only: `[fabric] loader_version`, or the version's own `fabric_loader_version`, and its `fabric_api_version`. */
     val fabricLoaderVersion: String = "",
     val fabricApiVersion: String = "",
 ) {
@@ -182,7 +182,7 @@ data class ModBuildProperties(
                     parsed < FIRST_NEOFORGE -> FORGE
                     else -> BichalSettingsPlugin.NEOFORGE
                 },
-                fabricLoaderVersion = if (fabric) req("fabric.loader_version") else "",
+                fabricLoaderVersion = if (fabric) optional("fabric_loader_version").ifEmpty { req("fabric.loader_version") } else "",
                 fabricApiVersion = if (fabric) req("fabric_api_version") else "",
             )
         }

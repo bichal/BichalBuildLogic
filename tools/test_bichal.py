@@ -748,6 +748,8 @@ class Versions(unittest.TestCase):
         self.assertEqual(bichal_compat.plan(self.mod, loaders, ["1.21.1"]), [
             {"build": "1.21.1-fabric", "version": "1.21.1", "targets": [
                 {"minecraft": "1.21", "loader": "fabric-0.19.5", "fabric_api": "0.1+1.21", "java": 21}]}])
+        self.mod.config["1.21.1"]["fabric_loader_version"] = "0.20.1"
+        self.assertEqual(bichal_compat.plan(self.mod, loaders, ["1.21.1"])[0]["targets"][0]["loader"], "fabric-0.20.1")
         toml = ('[[dependencies.velox]]\nmodId = "neoforge"\nversionRange = "[21.1,21.2)"\n'
                 '[[dependencies.velox]]\nmodId = "celeris"\nversionRange = "[0.2.0,)"\n'
                 '[[dependencies.velox]]\nmodId = "minecraft"\nversionRange = "[1.21.1,1.21.2)"\n')

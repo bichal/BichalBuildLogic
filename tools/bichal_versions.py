@@ -300,6 +300,11 @@ def fabric_table(since: str | None = None, api_xml: str | None = None, loader_js
 
 # --------------------------------------------------------------------------- what a run on real games needs
 
+def fabric_loader(config: dict, version: str) -> str:
+    """The Fabric Loader the build for `version` is made with."""
+    return config.get(version, {}).get("fabric_loader_version") or config["fabric"]["loader_version"]
+
+
 def targets(versions: list[str]) -> list[dict]:
     """The builds `versions` names, for the workflows that run real games (join-test.yml, perf-test.yml): everything
     their tools are told about the version."""
@@ -308,5 +313,5 @@ def targets(versions: list[str]) -> list[dict]:
     unknown = [v for v in versions if v not in known]
     if unknown:
         raise BichalError(f"{unknown} are not in the version matrix {list(known)}")
-    return [{**known[v], "fabric_loader": common["fabric"]["loader_version"],
+    return [{**known[v], "fabric_loader": fabric_loader(common, v),
              "fabric_api": common[v].get("fabric_api_version", "")} for v in versions]

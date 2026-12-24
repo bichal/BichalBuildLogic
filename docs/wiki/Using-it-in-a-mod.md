@@ -83,7 +83,8 @@ gives every Minecraft version a second project, `<version>-fabric`. Sources choo
 constants of Stonecutter (`//? if fabric {`, `//? if fabric && >=26.1 {`), and each jar leaves out the metadata of the
 other loader. Everything uses Mojang's names. Minecraft 1.x is obfuscated, so Loom remaps that jar; 26.x is not.
 
-- `[fabric] loader_version` and the `fabric_api_version` of each version are in the common TOML.
+- `[fabric] loader_version` and the `fabric_api_version` of each version are in the common TOML. A version whose Fabric API
+  needs a later loader has its own `fabric_loader_version`.
 - `[stonecutter] fabric_only = ["<version>"]` names the versions NeoForge never released.
 - `[mod] mod_menu = true` compiles against the Mod Menu API of the version (`modmenu_version`), for the settings button.
 - `-Pbichal.loaders=fabric` builds one loader only.

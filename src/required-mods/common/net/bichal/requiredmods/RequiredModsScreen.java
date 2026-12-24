@@ -155,6 +155,11 @@ public final class RequiredModsScreen extends Screen {
 
     static void show(Screen screen) {
         Minecraft game = Minecraft.getInstance();
+        //? >=26.4 {
+        /*
+        game.gui.setScreen(screen);
+        */
+        //?} else {
         try {
             game.setScreen(screen);
         } catch (NoSuchMethodError moved) { // from 26.2 on
@@ -164,5 +169,6 @@ public final class RequiredModsScreen extends Screen {
                 throw new IllegalStateException("this version of Minecraft shows screens in another way", e);
             }
         }
+        //?}
     }
 }

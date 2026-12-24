@@ -27,6 +27,8 @@ loader_version_range = "[4,)"
 # one "<version>-fabric" node per Minecraft version, built with Fabric Loom
 # (Mojang's names) against Fabric Loader and the version's fabric_api_version.
 # `bichal versions fabric` lists what Fabric has published.
+# A version that needs a later loader has its own fabric_loader_version, so that the
+# others do not ask players for it.
 [fabric]
 loader_version = "0.19.5"
 
@@ -44,6 +46,7 @@ loader_version = "0.19.5"
 #   1.21.10 : Java 21, NeoForge 21.10
 #   1.21.11 : Java 21, NeoForge 21.11 (ResourceLocation renamed to Identifier)
 #   26.1    : Java 25, NeoForge 26.1 (unobfuscated game jar, no Parchment)
+#   26.4    : Java 25, NeoForge 26.4 (textures, pipelines and terrain drawing rewritten)
 #
 # neo_version: the NeoForge it builds against, and up to 1.20.1 the Forge.
 # loader_version_range: of FML, where it is not [neoforge]'s.
@@ -101,6 +104,14 @@ minecraft_version = "26.1"
 neo_version = "26.1.0.19-beta"
 fabric_api_version = "0.145.1+26.1"
 modmenu_version = "18.0.2"
+
+# In no profile yet: a mod adds it with extra_versions = ["26.4"].
+["26.4"]
+minecraft_version = "26.4"
+neo_version = "26.4.0.34-beta"
+fabric_loader_version = "0.20.1"
+fabric_api_version = "0.169.4+26.4"
+modmenu_version = "22.0.0-rc.3"
 
 # Version profiles: named lists of versions, so mods don't repeat them. A mod
 # picks one in its [stonecutter] table:

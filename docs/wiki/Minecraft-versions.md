@@ -13,11 +13,12 @@ downloaded and decompiled once per machine, whatever the number of mods.
 | `1.21.10` | 21.10 | 21 |
 | `1.21.11` | 21.11 | 21 |
 | `26.1` | 26.1 | 25 |
+| `26.4` | 26.4 | 25 |
 
 ## What a mod builds and claims
 
 A mod picks a profile and says for each version what its jar runs on. `bichal` has those from 1.21.1 on, and
-`bichal_1_20` those of 1.20 too:
+`bichal_1_20` those of 1.20 too. `26.4` is in neither yet: a mod adds it with `extra_versions = ["26.4"]`.
 
 ```toml
 [stonecutter]

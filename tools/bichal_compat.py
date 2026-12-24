@@ -56,12 +56,12 @@ def plan(mod: Mod, loaders: dict[str, dict[str, list[str]]], only: list[str] | N
     if not mod.config.get("compat"):
         print(f"{mod.name}: no [compat] table, nothing to check")
         return []
-    fabric_loader = mod.config.get("fabric", {}).get("loader_version", "")
     builds = []
     for name, version, loader in mod.builds:
         if only and version not in only:
             continue
         targets = []
+        fabric_loader = bichal_versions.fabric_loader(mod.config, version) if loader == FABRIC else ""
         for mc in mod.config.get(version, {}).get("game_versions", [version]):
             if mc not in loaders[loader]:
                 raise BichalError(f"{mod.name} {name}: claims {mc}, which has no {'Fabric API' if loader == FABRIC else 'NeoForge'}")
