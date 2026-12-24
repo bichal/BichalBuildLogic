@@ -1,4 +1,5 @@
 """Offline tests for the bichal tool (python3 -m unittest discover -s tools)."""
+import contextlib
 import hashlib
 import io
 import json
@@ -17,6 +18,7 @@ import bichal
 import bichal_ci
 import bichal_compat
 import bichal_maven
+import bichal_release
 import bichal_sync
 import bichal_vendor
 import bichal_versions
@@ -437,6 +439,14 @@ class MavenIndex(unittest.TestCase):
                          hashlib.sha256(metadata.read_bytes()).hexdigest())
         self.assertEqual(bichal_maven.index(new, published), [], "written twice")
 
+    def test_a_beta_is_the_latest_version_but_not_the_release(self):
+        for version in ("0.4.0", "0.5.0-beta.1"):
+            new = self.publish("new", "demo", version)
+        bichal_maven.index(new)
+        text = (new / "net/bichal/mods/demo/maven-metadata.xml").read_text()
+        self.assertIn("<latest>0.5.0-beta.1</latest>", text)
+        self.assertIn("<release>0.4.0</release>", text)
+
     def test_the_first_version_needs_no_repository(self):
         new = self.publish("new", "demo", "1.0.0")
         (self.root / "none").mkdir()
@@ -449,6 +459,106 @@ class MavenIndex(unittest.TestCase):
     def test_order(self):
         expected = ["0.3.1.1", "0.3.2", "0.4.0-alpha", "0.4.0-beta.2", "0.4.0-beta.10", "0.4.0", "0.4.0.1", "0.10.0"]
         self.assertEqual(sorted(reversed(expected), key=version_order), expected)
+
+
+class Releases(ModFixture):
+    """Which version `bichal release` tags, and what CI makes of the tag."""
+
+    def changelog(self, version: str, text: str):
+        directory = self.root / "docs" / "changelogs"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / f"{version}.md").write_text(text)
+
+    def test_channels(self):
+        self.assertEqual([bichal_release.channel(v) for v in ("1.0.0", "1.0.0-beta.2", "1.0.0-rc1", "1.0.0-alpha.1")],
+                         ["release", "beta", "beta", "alpha"])
+
+    def test_the_next_of_each_channel(self):
+        tags = {"v0.9.0", "v0.9.0-beta.7", "v1.0.0-beta.2", "v1.0.0-beta.10", "v1.0.0-beta.x"}
+        self.assertEqual([bichal_release.next_version(self.mod, channel, tags) for channel in bichal_release.CHANNELS],
+                         ["1.0.0", "1.0.0-beta.11", "1.0.0-alpha.1"])
+
+    def test_nothing_more_of_a_version_that_is_out(self):
+        for channel in bichal_release.CHANNELS:
+            with self.assertRaisesRegex(BichalError, "1.0.0 is out already"):
+                bichal_release.next_version(self.mod, channel, {"v1.0.0"})
+
+    def test_a_beta_has_no_betas(self):
+        self.mod.config["mod"]["version"] = "1.0.0-beta.1"
+        with self.assertRaisesRegex(BichalError, "no finished version"):
+            bichal_release.next_version(self.mod, "beta", set())
+
+    def test_the_tag_gives_the_checkout_its_version(self):
+        toml = self.root / "mod.stonecutter.properties.toml"
+        before = toml.read_text()
+        self.assertEqual(bichal_release.apply_tag(self.mod, "v1.0.0"), "1.0.0")
+        self.assertEqual(toml.read_text(), before)
+        self.assertEqual(bichal_release.apply_tag(self.mod, "v1.0.0-beta.3"), "1.0.0-beta.3")
+        self.assertEqual(toml.read_text(), before.replace('version = "1.0.0"', 'version = "1.0.0-beta.3"'))
+        self.assertEqual(load_mod(self.root).version, "1.0.0-beta.3")
+
+    def test_a_tag_of_another_version_is_refused(self):
+        for tag in ("v1.0.1", "v1.0.1-beta.1", "v1.0.0-beta", "v1.0.0-rc.1"):
+            with self.assertRaisesRegex(BichalError, tag):
+                bichal_release.apply_tag(self.mod, tag)
+
+    def test_changelogs(self):
+        self.assertEqual(bichal_release.changelog_text(self.root, "1.0.0-beta.1"), "")
+        self.changelog("1.0.0", "* Everything\n")
+        self.assertEqual(bichal_release.changelog_text(self.root, "1.0.0"), "* Everything\n")
+        beta = bichal_release.changelog_text(self.root, "1.0.0-beta.2", "https://example.com/issues")
+        self.assertIn("**Beta 2 of 1.0.0**", beta)
+        self.assertIn("https://example.com/issues", beta)
+        self.assertTrue(beta.endswith("\n\n* Everything\n"))
+        self.changelog("1.0.0-beta.2", "* One thing\n")
+        self.assertEqual(bichal_release.changelog_text(self.root, "1.0.0-beta.2"), "* One thing\n")
+
+    def test_a_beta_takes_the_last_beta_of_what_it_needs(self):
+        self.changelog("1.0.0", "x")
+        self.assertEqual(bichal_release.problems(self.mod, "1.0.0"), [], "without a Maven repository there is no telling")
+        maven = Path(self.tmp.name) / "maven"
+        toml = self.root / "mod.stonecutter.properties.toml"
+        toml.write_text(toml.read_text().replace(
+            "ci_build_from_source = true", f'maven = "{maven.as_uri()}"\nversion_range = "[0.2.0,)"\nci_build_from_source = true  # not yet'))
+        mod = load_mod(self.root)
+        index = maven / "net/bichal/mods/celeris-1.21.1/maven-metadata.xml"
+        index.parent.mkdir(parents=True)
+
+        def published(*versions: str):
+            index.write_text(bichal_maven.render("net/bichal/mods/celeris-1.21.1", list(versions), ""))
+        published("0.1.0", "0.3.0-beta.1")
+        self.assertRegex("".join(bichal_release.problems(mod, "1.0.0-beta.1")), "celeris 0.2.0.*release celeris --beta")
+        published("0.1.0", "0.2.0-alpha.4", "0.2.0-beta.2", "0.2.0-beta.10", "0.3.0-beta.1")
+        self.assertRegex("".join(bichal_release.problems(mod, "1.0.0")), "celeris 0.2.0.*not released")
+        self.assertEqual(bichal_release.problems(mod, "1.0.0-beta.1"), [])
+        bichal_release.apply_tag(mod, "v1.0.0-beta.1")
+        celeris = load_mod(self.root).depends_on["celeris"]
+        self.assertEqual((celeris["version"], celeris["version_range"], celeris["ci_build_from_source"]),
+                         ("0.2.0-beta.10", "[0.2.0-beta.10,)", False))
+        self.assertIn("ci_build_from_source = false  # not yet", toml.read_text())
+
+    def test_from_the_command_line(self):
+        remote = Path(self.tmp.name) / "remote.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                                   "-c", "commit.gpgsign=false", *args], check=True, capture_output=True, text=True).stdout
+        self.changelog("1.0.0", "x")
+        with contextlib.redirect_stdout(io.StringIO()):
+            bichal.main(["sync", str(self.root)])
+        git("init", "-q", "-b", "main")
+        git("remote", "add", "origin", str(remote))
+        git("add", "-A")
+        git("commit", "-q", "-m", "x")
+        git("tag", "v1.0.0-beta.1")
+        git("push", "-q", "origin", "main", "v1.0.0-beta.1")
+        git("tag", "-d", "v1.0.0-beta.1")  # only the remote has it
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(bichal.main(["release", str(self.root), "--beta"]), 0)
+        self.assertIn("ready to tag v1.0.0-beta.2", out.getvalue())
+        self.assertEqual(git("tag", "--list"), "", "only --push tags")
 
 
 class Selection(unittest.TestCase):

@@ -4,7 +4,7 @@
 One tool, three destinations, driven by the mod's own files:
 
   README.md                         the single description, for GitHub, Modrinth and CurseForge
-  docs/changelogs/<version>.md      the changelog of each release
+  docs/changelogs/<version>.md      the changelog of each release, and of the alphas and betas of it
   mod.stonecutter.properties.toml   [mod], [stonecutter], per-build game_versions, [publish]
   build/libs/<version>/*.jar        what CI built (universal, per-OS and sources jars)
 
@@ -44,6 +44,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
+import bichal_release  # noqa: E402
 from bichal_mod import BUILD_LOGIC, FABRIC, NEOFORGE, BichalError, Mod, java_for, load_dotenv, load_mod  # noqa: E402
 
 MODRINTH_API = "https://api.modrinth.com/v2"
@@ -117,12 +118,7 @@ class ModConfig:
 
     @property
     def release_type(self) -> str:
-        v = self.version.lower()
-        if "alpha" in v:
-            return "alpha"
-        if "beta" in v or "rc" in v or "pre" in v:
-            return "beta"
-        return "release"
+        return bichal_release.channel(self.version)
 
     @property
     def curseforge_environments(self) -> list[str]:
@@ -384,8 +380,6 @@ def sha256(path: Path) -> str:
 
 def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
     readme = (cfg.root / "README.md").read_text(encoding="utf-8")
-    changelog_path = cfg.root / "docs" / "changelogs" / f"{cfg.version}.md"
-    changelog = changelog_path.read_text(encoding="utf-8").strip() + "\n" if changelog_path.exists() else ""
     jars = find_jars(dist, cfg)
 
     files = []
@@ -421,8 +415,7 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
                 "client_side": cfg.client_side, "server_side": cfg.server_side},
         "tag": tag,
         "platforms": cfg.platforms,
-        "changelog": changelog,
-        "changelog_path": str(changelog_path),
+        "changelog": bichal_release.changelog_text(cfg.root, cfg.version, cfg.issues_url),
         "readme_warnings": lint_readme(readme),
         "modrinth": {
             "project": cfg.modrinth_id,
@@ -451,7 +444,7 @@ def check_plan(plan: dict, sites: list[str]) -> list[str]:
     if plan.get("tag") and plan["tag"] != f"v{mod['version']}":
         errors.append(f"tag {plan['tag']} does not match [mod] version {mod['version']} (expected v{mod['version']})")
     if not plan["changelog"]:
-        errors.append(f"missing changelog {plan['changelog_path']}")
+        errors.append(f"missing changelog docs/changelogs/{mod['version']}.md")
     for f in plan["files"]:
         if not f["universal"]:
             errors.append(f"no jar built for {f['build']}")
@@ -594,7 +587,7 @@ def publish_github(plan: dict, dry: bool, log, out: Path) -> None:
         cmd = ["gh", "release", "upload", tag, *repo, "--clobber", *assets]
     else:
         cmd = ["gh", "release", "create", tag, *repo, "--title", title, "--notes-file", str(notes_file), "--verify-tag", *assets]
-        if plan["mod"]["release_type"] != "release":
+        if plan["mod"]["release_type"] != bichal_release.RELEASE:
             cmd.append("--prerelease")
     log(f"github: {' '.join(cmd[:4])} ... ({len(assets)} assets)")
     if not dry:
@@ -622,9 +615,9 @@ def publish_modrinth(plan: dict, dry: bool, log, out: Path) -> None:
             if not dry:
                 http_multipart(f"{MODRINTH_API}/version", {"data": json.dumps(data)}, {"file": Path(f["universal"])},
                                {"Authorization": token})
-        # Only the newest version per Minecraft range stays featured. Also for a file that was published
-        # already: the run that did it may have stopped before this. What came after it is left alone.
-        for old in existing:
+        # Only the newest version per Minecraft range stays featured, and an alpha or beta never is. Also for a file
+        # that was published already: the run that did it may have stopped before this. What came after it is left alone.
+        for old in existing if data["featured"] else []:
             if (old.get("featured") and old["version_number"] not in released
                     and (not already or old["date_published"] < already["date_published"])
                     and set(old["game_versions"]) <= set(f["game_versions"])
@@ -644,7 +637,7 @@ def modrinth_payload(plan: dict, f: dict) -> dict:
         "game_versions": f["game_versions"],
         "version_type": plan["mod"]["release_type"],
         "loaders": [f["loader"]],
-        "featured": True,
+        "featured": plan["mod"]["release_type"] == bichal_release.RELEASE,
         "file_parts": ["file"],
         "primary_file": "file",
     }

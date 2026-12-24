@@ -13,7 +13,7 @@ it is the current directory.
 | `bichal check [MOD...]` | reports what `sync` would change, and exits with 1 if anything |
 | `bichal vendor [MOD...]` | fetches the [third-party sources](Native-libraries.md#third-party-sources) |
 | `bichal versions ...` | [Minecraft versions](Minecraft-versions.md): what is built, a few of them only, the cache |
-| `bichal release MOD --push` | checks the changelog, the tree and the shared files, then pushes the tag `v<version>`, which CI [publishes](Publishing.md) |
+| `bichal release MOD --push` | checks the changelog, the tree and the shared files, then pushes the tag `v<version>`, which CI [publishes](Publishing.md). `--beta` or `--alpha`: the next [beta or alpha](Publishing.md#alphas-and-betas) of that version |
 | `bichal publish ...` | [the publisher](Publishing.md#trying-it-without-publishing) |
 | `bichal wiki MOD --to DIR` | writes `docs/wiki` into a checkout of its GitHub wiki; without `--to`, checks its links |
 | `bichal compat plan\|run` | [the versions a jar claims](Checks-on-real-games.md#other-versions-a-jar-claims), on the real thing |

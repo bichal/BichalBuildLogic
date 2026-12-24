@@ -13,6 +13,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from bichal_mod import BichalError, version_order
+from bichal_release import RELEASE, channel
 
 METADATA = "maven-metadata.xml"
 CHECKSUMS = ("md5", "sha1", "sha256", "sha512")
@@ -36,6 +37,7 @@ def listed(metadata: Path) -> list[str]:
 
 def render(artifact: str, known: list[str], updated: str) -> str:
     group, _, name = artifact.rpartition("/")
+    finished = [version for version in known if channel(version) == RELEASE]
     return "\n".join([
         '<?xml version="1.0" encoding="UTF-8"?>',
         "<metadata>",
@@ -43,7 +45,7 @@ def render(artifact: str, known: list[str], updated: str) -> str:
         f"  <artifactId>{name}</artifactId>",
         "  <versioning>",
         f"    <latest>{known[-1]}</latest>",
-        f"    <release>{known[-1]}</release>",
+        f"    <release>{(finished or known)[-1]}</release>",
         "    <versions>",
         *(f"      <version>{version}</version>" for version in known),
         "    </versions>",

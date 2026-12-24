@@ -13,6 +13,8 @@ name: Mod release (reusable)
 # "release-preview" artifact: the Modrinth page, the CurseForge page, the GitHub
 # release and the upload table, rendered as they would appear. Not public.
 #
+# The tag of an alpha or beta (v1.2.0-beta.1) is published as one on every site.
+#
 # Re-running is safe for GitHub and Modrinth (existing versions are skipped).
 # CurseForge's API cannot list uploaded files: run it for CurseForge only when that
 # upload failed.
@@ -70,7 +72,7 @@ jobs:
       GH_REPO: ${{ inputs.mod-repository || github.repository }}
       TARGETS: ${{ inputs.targets }}
       # The tag released: the pushed one, or none (v<[mod] version>) in dry runs.
-      TAG: ${{ inputs.release-tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+      TAG: ${{ inputs.release-tag || (github.ref_type == 'tag' && !inputs.mod-repository && github.ref_name) || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -89,6 +91,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install --quiet markdown-it-py
+      - name: Version of the tag
+        run: python3 bichal-build-logic/tools/bichal.py ci tag-version --mod mod --tag "$TAG"
 
       - name: Jars this run built
         if: inputs.release-tag == ''

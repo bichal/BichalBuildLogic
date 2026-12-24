@@ -6,7 +6,7 @@ A mod's `ci.yml` calls `mod-ci.yml`, which reads what to do from the mod's TOML:
 
 | Job | Does |
 |---|---|
-| plan | what to build and on which machines. Stops if compiled files are committed, and warns if the [shared files](Shared-files-and-licenses.md) are out of date |
+| plan | what to build and on which machines. Stops if compiled files are committed, and warns if the [shared files](Shared-files-and-licenses.md) are out of date. The tag of [an alpha or beta](Publishing.md#alphas-and-betas) gives the checkout its version, here and in the jobs below |
 | natives | [each native library](Native-libraries.md) on each platform, with its tests. Not run if the sources are those of a build of `main` |
 | build | every Minecraft version with its tests, which must find the native libraries, then a look inside every jar: natives, licenses, sources |
 | maven | on a tag, with `[publish] maven_pages = true`: the mod's Maven repository, on its `gh-pages` branch |
@@ -30,7 +30,8 @@ the files of an existing release again to a site that failed.
 
 In `mods.yml`, `mods` takes keys of `mods.toml` and `exclude` leaves some out. `build` runs the whole pipeline of a mod
 against the current commit, without publishing. `release` tags the version in each mod's TOML, and its `docs/wiki` goes to
-its GitHub wiki; `wiki` does only that. GitHub only gives a wiki its repository once someone writes its first page, so
+its GitHub wiki; with `channel` at `beta` or `alpha` it tags the next one of that version, and leaves the wiki alone.
+`wiki` does only that. GitHub only gives a wiki its repository once someone writes its first page, so
 that one is made by hand.
 
 ## Steps they share

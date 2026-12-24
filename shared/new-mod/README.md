@@ -33,6 +33,7 @@ cd {{repo}} && ./gradlew buildAndCollect
 
 This README is also the description on Modrinth and CurseForge (everything outside `publish:off` blocks). Add
 `docs/changelogs/<version>.md`, set `version` under `[mod]`, then `bichal release {{id}} --push`.
+With `--beta` or `--alpha`, the next one of that version, for trying it before.
 
 <!-- bichal:license -->
 <!-- /bichal:license -->

@@ -326,6 +326,23 @@ class Modrinth(unittest.TestCase):
         self.assertEqual(self.publish(), [("POST", "1.2.0-26.(1-2)", None)])
 
 
+    def test_a_beta_is_not_featured_and_leaves_the_release_so(self):
+        root = Path(self.tmp.name)
+        toml = root / "mod.stonecutter.properties.toml"
+        toml.write_text(toml.read_text().replace('version = "1.2.0"', 'version = "1.2.0-beta.1"'))
+        libs = root / "build" / "libs"
+        (libs / "1.2.0").rename(libs / "1.2.0-beta.1")
+        for jar in (libs / "1.2.0-beta.1").iterdir():
+            jar.rename(jar.with_name(jar.name.replace("1.2.0", "1.2.0-beta.1")))
+        self.plan = pp.build_plan(pp.load_config(root), libs, "v1.2.0-beta.1")
+        self.assertEqual(self.plan["mod"]["release_type"], "beta")
+        self.assertIn("Beta 1 of 1.2.0", self.plan["changelog"])
+        payload = pp.modrinth_payload(self.plan, self.plan["files"][0])
+        self.assertEqual((payload["version_type"], payload["featured"]), ("beta", False))
+        self.existing = [self.version("1.1.0-1.21.1", "old", ["1.21.1"], 2)]
+        self.assertEqual([call[0] for call in self.publish()], ["POST", "POST"])
+
+
 class Errors(unittest.TestCase):
     def test_a_site_that_does_not_answer(self):
         for error in (TimeoutError("timed out"), pp.urllib.error.URLError("refused"), pp.http.client.IncompleteRead(b"")):

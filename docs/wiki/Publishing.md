@@ -24,7 +24,7 @@ For each site the publisher then:
 | Relative links/images | work | made absolute (GitHub blob/raw URLs) | made absolute |
 | Links to a dependency's GitHub repo | kept | its Modrinth page | its CurseForge page (CurseForge forbids links to other download sites) |
 | Layout HTML (`<div align>`, `style=`) | partly | partly | unwrapped/dropped; table alignment kept |
-| Updated by | git | `mod-description.yml` on each `v*` tag (README pushes only render it) | paste `curseforge.html` (no API exists for CurseForge descriptions) |
+| Updated by | git | `mod-description.yml` on the tag of each release (README pushes only render it) | paste `curseforge.html` (no API exists for CurseForge descriptions) |
 
 Things that render differently somewhere are reported as warnings
 (`describe`/`check`): `style=` attributes, `<details>`, `<iframe>`, HTML inside
@@ -51,6 +51,36 @@ A jar missing from what `[publish] platforms` promises stops the release before 
 the others still get theirs, and the mod's *Publish release* workflow finishes the job: it uploads the files of the GitHub
 release to the site chosen. Re-running is safe for GitHub (assets replaced) and Modrinth (existing versions skipped).
 CurseForge cannot say what it has, so choose it only if that upload failed.
+
+## Alphas and betas
+
+`[mod] version` is the version being worked on. Before it is finished, let people try it as often as you like, from the
+same commit or a later one:
+
+```bash
+bichal release celeris --beta          # says what it would tag: v0.5.0-beta.1, then v0.5.0-beta.2, ...
+bichal release celeris --beta --push   # tags it, and CI publishes it as a beta
+bichal release celeris --alpha --push  # v0.5.0-alpha.1
+bichal release celeris --push          # v0.5.0, when it is ready
+```
+
+Or *Actions → Mods*, action `release`, with `channel` at `beta` or `alpha`. There is nothing to edit or commit: the CI of
+the tag gives its checkout the version of the tag.
+
+| | Release | Alpha, beta |
+|---|---|---|
+| Modrinth, CurseForge | release | alpha or beta: launchers only offer it to those who ask for them |
+| Featured on Modrinth | yes, instead of the one before | no, and the last release stays so |
+| GitHub | latest release | pre-release |
+| Maven repository | `<release>` and `<latest>` | `<latest>` only |
+| Changelog | `docs/changelogs/<version>.md` | its own if there is one (`0.5.0-beta.1.md`), else that of the version, with a note on top |
+| Description on Modrinth, wiki | updated | left as they are |
+| Dependencies with `ci_build_from_source` | refused: release them first | the last alpha or beta of them in their `maven` |
+
+So when Tessera needs a Celeris that is not released yet, a beta of Celeris goes first (`bichal release` says so if there
+is none), and the beta of Tessera takes it. It is in Celeris's Maven repository as soon as its CI ends, whatever the
+sites take to approve the file. The CI writes its version as the dependency's `version` and as the start of its
+`version_range`: for both loaders `0.5.0-beta.1` comes before `0.5.0`, so `"[0.5.0,)"` would not accept it.
 
 ## Configuration (`mod.stonecutter.properties.toml`)
 

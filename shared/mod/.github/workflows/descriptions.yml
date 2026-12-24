@@ -6,6 +6,7 @@
 # has no description API).
 #   push to main (README/media/TOML changed): render only, as a private check
 #   v* tag: update Modrinth, so the page changes together with the release
+#           (not for an alpha or beta, v1.2.0-beta.1: most players do not have it)
 #   manual run: dry run by default; untick to update Modrinth now
 name: Sync descriptions
 
@@ -18,7 +19,7 @@ on:
         default: true
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*", "!v*-*"]
     paths: ["README.md", "docs/media/**", "mod.stonecutter.properties.toml"]
 
 permissions: {}

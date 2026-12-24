@@ -6,7 +6,9 @@ name: Mod CI (reusable)
 #   plan     reads the TOML (tools/bichal.py ci plan): native build matrix, JDKs,
 #            dependencies built from source, Maven publishing; fails when
 #            compiled files are committed (CI builds them), and warns when the
-#            mod's shared files differ from bichal-build-logic (`bichal check`)
+#            mod's shared files differ from bichal-build-logic (`bichal check`).
+#            The tag of an alpha or beta (v1.2.0-beta.1) gives the TOML its
+#            version first, here and in every job (`bichal ci tag-version`)
 #   natives  every CMake-backed [natives.<name>] platform, built and self-tested
 #            on its own runner (ci_linux_script: all Linux platforms in one job),
 #            from the pinned [vendor.*] sources; a library that needs a newer
@@ -66,6 +68,8 @@ permissions:
 
 env:
   BICHAL: bichal-build-logic/tools/bichal.py
+  # The mod's tag being built, if it is one.
+  TAG: ${{ github.ref_type == 'tag' && !inputs.mod-repository && github.ref_name || '' }}
 
 jobs:
   plan:
@@ -103,6 +107,12 @@ jobs:
           ref: ${{ inputs.build-logic-ref || job.workflow_sha }}
           path: bichal-build-logic
           persist-credentials: false
+
+      # Also refuses a tag of another version, and a release that is missing something.
+      - name: Version of the tag
+        env:
+          STRICT: ${{ inputs.dry-run != 'true' && '--strict' || '' }}
+        run: python3 "$BICHAL" ci tag-version --mod mod --tag "$TAG" ${STRICT:+"$STRICT"}
 
       - name: Plan from mod.stonecutter.properties.toml
         id: plan
@@ -231,6 +241,9 @@ jobs:
       # repositories sit side by side under the workspace.
       - *checkout-mod
       - *checkout-build-logic
+      - &tag-version
+        name: Version of the tag
+        run: python3 "../$BICHAL" ci tag-version --mod . --tag "$TAG"
 
       - name: JDKs and Gradle caches
         uses: ./bichal-build-logic/.github/actions/gradle-env
@@ -326,6 +339,7 @@ jobs:
     steps:
       - *checkout-mod
       - *checkout-build-logic
+      - *tag-version
       - name: JDKs and Gradle caches
         uses: ./bichal-build-logic/.github/actions/gradle-env
         with:
@@ -339,14 +353,6 @@ jobs:
           merge-multiple: true
           path: mod
       - *source-dependencies
-
-      # Refuse to publish if the tag disagrees with [mod] version, so v0.2.0
-      # can never ship 0.1.0 artifacts.
-      - name: Check tag matches mod version
-        env:
-          VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          [ "v$VERSION" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME != mod version $VERSION"; exit 1; }
 
       - name: Publish every version to the staging Maven tree
         env:

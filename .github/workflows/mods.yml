@@ -13,7 +13,9 @@ name: Mods
 #                               they claim (game_versions), on real NeoForge servers
 #                      release  tag v<[mod] version> on each mod's main (needs
 #                               docs/changelogs/<version>.md); the tag's CI publishes
-#                               and its docs/wiki goes to the mod's GitHub wiki
+#                               and its docs/wiki goes to the mod's GitHub wiki.
+#                               With channel beta or alpha, the next one of that version
+#                               instead (v1.2.0-beta.1); the wiki stays as it is
 #                      wiki     only that last part
 #                      token    check BICHAL_SYNC_TOKEN against every mod: valid,
 #                               repositories visible, fetch and push allowed
@@ -45,6 +47,11 @@ on:
         type: choice
         options: [check, sync, build, compat, release, wiki, token]
         default: check
+      channel:
+        description: "release: as what"
+        type: choice
+        options: [release, beta, alpha]
+        default: release
       mods:
         description: Comma-separated keys from mods.toml, or "all"
         type: string
@@ -164,7 +171,7 @@ jobs:
       - name: Commit and push to main
         if: steps.checkout.outcome == 'success' && needs.plan.outputs.action == 'sync' && steps.sync.outputs.changed == 'true'
         working-directory: mod
-        env: &committer
+        env:
           NAME: ${{ vars.BICHAL_GIT_NAME || 'bichal' }}
           EMAIL: ${{ vars.BICHAL_GIT_EMAIL || '116367817+bichal@users.noreply.github.com' }}
         run: |
@@ -240,18 +247,21 @@ jobs:
           token: *mod-token
           fetch-depth: 0
           path: mod
-      - name: Tag v<version>
-        env: *committer
+      - name: Tag it
+        env:
+          NAME: ${{ vars.BICHAL_GIT_NAME || 'bichal' }}
+          EMAIL: ${{ vars.BICHAL_GIT_EMAIL || '116367817+bichal@users.noreply.github.com' }}
+          CHANNEL: ${{ inputs.channel }}
         run: |
           git -C mod config user.name "$NAME"
           git -C mod config user.email "$EMAIL"
-          python3 bichal-build-logic/tools/bichal.py release mod --push
+          python3 bichal-build-logic/tools/bichal.py release mod --channel "$CHANNEL" --push
 
   wiki:
     needs: [plan, release]
     if: >-
       !cancelled() && needs.plan.outputs.mods != '[]' && (needs.plan.outputs.action == 'wiki' ||
-      needs.plan.outputs.action == 'release' && needs.release.result == 'success')
+      needs.plan.outputs.action == 'release' && inputs.channel == 'release' && needs.release.result == 'success')
     name: wiki ${{ matrix.mod.key }}
     runs-on: ubuntu-latest
     strategy:

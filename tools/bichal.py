@@ -11,7 +11,8 @@
   bichal vendor [MOD...] [--only NAME]
                                    fetch the third-party sources a mod's [vendor.*] pins (CI does it before building natives)
   bichal new DIR --id ID           scaffold a new mod next to bichal-build-logic, then sync it
-  bichal release MOD [--push]      tag v<version> (changelog required); CI publishes the tag
+  bichal release MOD [--beta|--alpha] [--push]
+                                   tag v<version>, or the next beta or alpha of it (changelog required); CI publishes the tag
   bichal wiki MOD [--to DIR]       write docs/wiki into a checkout of the repository's GitHub wiki
                                    (without --to: only check its links)
   bichal maven-index DIR [--published DIR]
@@ -29,7 +30,7 @@
   bichal versions neoforge [1.21]  NeoForge builds published per Minecraft version (to bump the matrix)
   bichal versions fabric [1.21]    Fabric API per Minecraft version, newest Fabric Loader and Loom
   bichal compat plan|run           check a built jar on the other Minecraft versions it claims
-  bichal ci plan|targets|verify-natives|verify-jars ...
+  bichal ci plan|targets|tag-version|verify-natives|verify-jars ...
                                    used by the workflows in .github/workflows
 
 MOD is a path to a mod checkout or a key from mods.toml (celeris, tessera, ...).
@@ -54,6 +55,7 @@ import bichal_ci  # noqa: E402
 import bichal_compat  # noqa: E402
 import bichal_maven  # noqa: E402
 import bichal_publish  # noqa: E402
+import bichal_release  # noqa: E402
 import bichal_sync  # noqa: E402
 import bichal_token  # noqa: E402
 import bichal_vendor  # noqa: E402
@@ -215,15 +217,13 @@ def cmd_new(args) -> int:
 def cmd_release(args) -> int:
     for root in resolve_mods(args.mods, False):
         mod = load_mod(root)
-        tag = f"v{mod.version}"
-        changelog = root / "docs" / "changelogs" / f"{mod.version}.md"
-        problems = []
-        if not changelog.is_file():
-            problems.append(f"{changelog.relative_to(root)} does not exist")
+        remote = git(root, "ls-remote", "--tags", "--refs", "origin", check=False).splitlines()
+        tags = {*git(root, "tag", "--list").splitlines(), *(line.rpartition("refs/tags/")[2] for line in remote)}
+        version = bichal_release.next_version(mod, args.channel, tags)
+        tag = f"v{version}"
+        problems = bichal_release.problems(mod, version)
         if git(root, "status", "--porcelain"):
             problems.append("the working tree has uncommitted changes")
-        if git(root, "tag", "--list", tag) or git(root, "ls-remote", "--tags", "origin", tag, check=False):
-            problems.append(f"tag {tag} already exists")
         drift = bichal_sync.plan(mod).changes
         if drift:
             problems.append(f"shared files are out of sync ({', '.join(c.path for c in drift)}): run `bichal sync`")
@@ -233,11 +233,11 @@ def cmd_release(args) -> int:
             return 1
         head = git(root, "rev-parse", "--short", "HEAD")
         if not args.push:
-            print(f"{mod.name}: ready to tag {tag} at {head}; rerun with --push to tag and push (CI then publishes).")
+            print(f"{mod.name}: ready to tag {tag} at {head}; rerun with --push to tag and push (CI then publishes it as {args.channel}).")
             continue
-        git(root, "tag", "-a", tag, "-m", f"{mod.name} {mod.version}")
+        git(root, "tag", "-a", tag, "-m", f"{mod.name} {version}")
         git(root, "push", "origin", tag)
-        print(f"{mod.name}: pushed {tag} at {head}; the mod's CI now builds and publishes it.")
+        print(f"{mod.name}: pushed {tag} at {head}; the mod's CI now builds it and publishes it as {args.channel}.")
     return 0
 
 
@@ -426,6 +426,14 @@ def cmd_ci(args) -> int:
         print(result)
         return 0
     mod = load_mod(Path(args.mod))
+    if args.ci_command == "tag-version":
+        version = bichal_release.apply_tag(mod, args.tag) if args.tag else mod.version
+        # The mod as it was: once it has the tag's version, what it needs of others is out.
+        problems = bichal_release.problems(mod, version) if args.tag and args.strict else []
+        print(" ".join([mod.name, version, *(f"{dep_id}={dep.get('version')}" for dep_id, dep in load_mod(mod.root).depends_on.items())]))
+        for problem in problems:
+            print(f"::error::{mod.name} {version}: {problem}")
+        return 1 if problems else 0
     if args.ci_command == "plan":
         result = bichal_ci.plan(mod, args.versions)
         if args.github_output:
@@ -479,6 +487,10 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("release", help="tag a release")
     s.add_argument("mods", nargs="*")
     s.add_argument("--push", action="store_true")
+    which = s.add_mutually_exclusive_group()
+    which.add_argument("--channel", choices=bichal_release.CHANNELS, default=bichal_release.RELEASE)
+    for name in (bichal_release.BETA, bichal_release.ALPHA):
+        which.add_argument(f"--{name}", dest="channel", action="store_const", const=name, help=f"the next {name} of [mod] version")
     s = sub.add_parser("wiki", help="write docs/wiki into a checkout of the GitHub wiki")
     s.add_argument("mod", nargs="?", default=".")
     s.add_argument("--to", help="the checkout of <repository>.wiki.git")
@@ -514,12 +526,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--work", default="build/compat", help="run: where servers are installed")
     s.add_argument("--summary", help="run: append the results to this file (GitHub step summary)")
     s = sub.add_parser("ci", help="CI helpers")
-    s.add_argument("ci_command", choices=["plan", "targets", "verify-natives", "verify-jars"])
+    s.add_argument("ci_command", choices=["plan", "targets", "tag-version", "verify-natives", "verify-jars"])
     s.add_argument("--mod", default=".")
     s.add_argument("--github-output", action="store_true")
     s.add_argument("--natives", help="verify-natives: the directory with <os>/<arch>/ (default: the mod's natives/)")
     s.add_argument("--libs", help="verify-jars: the directory with <version>/ (default: the mod's build/libs/)")
-    s.add_argument("--strict", action="store_true")
+    s.add_argument("--tag", default="", help="tag-version: the tag being built, whose version the TOML of the checkout gets")
+    s.add_argument("--strict", action="store_true",
+                   help="verify-jars: natives the mod can run without count too; tag-version: fail if it cannot be released yet")
     s.add_argument("--versions", default="", help="plan: build only these versions (may be excluded ones); targets: which")
     args = p.parse_args(argv)
 
