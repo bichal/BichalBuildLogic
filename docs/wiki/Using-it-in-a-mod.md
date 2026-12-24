@@ -99,11 +99,30 @@ version_range = "[0.2.0,)"                        # ${celeris_version_range}
 artifact = "net.bichal.mods:celeris-{mc}"         # {mc}: the Minecraft version being built
 maven = "https://bichal.github.io/Celeris/maven"
 repo = "bichal/Celeris"
+embed = true                                      # its jar goes inside this mod's
 ci_build_from_source = true                       # until that version is released: CI builds its main branch
 ```
 
 It comes from `mavenLocal()` if `publishToMavenLocal` put it there, else from `maven`.
 `-Pbichal.celeris.maven=<url>` names another repository.
+
+Without `ci_build_from_source`, that version has to be in its Maven repository. With it, only
+[an alpha or beta](Publishing.md#alphas-and-betas) of this mod can come out, with one of the dependency.
+
+### Inside the jar
+
+A site can take days to approve a dependency, and until then nobody can play with the mod that needs it. With
+`embed = true` players do not have to install it: its jar goes inside this one's, with ModDevGradle's jar-in-jar or
+Loom's `include`, and the loader loads it from there. If several mods have it inside, it takes the newest. Keep the
+dependency in `neoforge.mods.toml` and `fabric.mod.json`: the one inside meets it.
+
+- A copy in the `mods` folder counts too. Fabric takes the newest of them all, but NeoForge always takes the one in the
+  folder: if that is too old, the game stops at its error screen. Say what to do there, with `reason = "..."` in the
+  dependency of `neoforge.mods.toml`.
+- The per-system jars of `[publish] platforms` leave the native libraries of other systems out of it too.
+- `bichal ci verify-jars` checks that it is there, and the sites get it as an embedded dependency.
+- It has to cover every Minecraft version this mod's jar claims, or the loader refuses it on the others. Its
+  `minecraft_version_range` may start before its own `game_versions` for that.
 
 A dependency that needs JVM flags says so in a `META-INF/*-runtime-requirements.properties` (`jvm.args`), and the
 NeoForge runs of the mod get them.

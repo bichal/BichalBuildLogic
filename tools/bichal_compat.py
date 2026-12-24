@@ -115,11 +115,12 @@ def dependency_build(dep: dict, version: str, minecraft: str) -> str:
 
 
 def dependency_jars(mod: Mod, version: str, minecraft: str, work: Path) -> list[Path]:
-    """Required mods' jars for `minecraft`: mavenLocal first (built from source), then their Maven repository."""
+    """Jars for `minecraft` of the mods it requires and does not have inside: mavenLocal first (built from source),
+    then their Maven repository."""
     jars = []
     for dep_id, dep in mod.depends_on.items():
         artifact = dep.get("artifact")
-        if not artifact:
+        if not artifact or dep.get("embed"):
             continue
         # {mc} is the dependency's build that claims this Minecraft version.
         build = dependency_build(dep, version, minecraft)

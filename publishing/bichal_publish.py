@@ -45,7 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 import bichal_release  # noqa: E402
-from bichal_mod import BUILD_LOGIC, FABRIC, NEOFORGE, BichalError, Mod, java_for, load_dotenv, load_mod  # noqa: E402
+from bichal_mod import BUILD_LOGIC, FABRIC, NEOFORGE, BichalError, Mod, java_for, load_dotenv, load_mod, version_order  # noqa: E402
 
 MODRINTH_API = "https://api.modrinth.com/v2"
 CURSEFORGE_API = "https://minecraft.curseforge.com/api"
@@ -160,9 +160,13 @@ def load_config(root: Path) -> ModConfig:
 
     dependencies = []
     for dep_id, dep in (publish.get("dependencies") or {}).items():
-        dtype = dep.get("type", "required")
+        inside = bool(loaded.depends_on.get(dep_id, {}).get("embed"))  # by the build; other things are its own business
+        dtype = dep.get("type", "embedded" if inside else "required")
         if dtype not in ("required", "optional", "incompatible", "embedded"):
             raise PublishError(f"[publish.dependencies.{dep_id}] type {dtype!r} unknown")
+        if dep_id in loaded.depends_on and inside != (dtype == "embedded"):
+            raise PublishError(f"[publish.dependencies.{dep_id}] type is {dtype!r}, but [depends_on.{dep_id}] embed says "
+                               f"that it is {'' if inside else 'not '}in the jar")
         dependencies.append(Dependency(dep_id, dtype, dep.get("modrinth"), dep.get("curseforge"), dep.get("github")))
 
     builds = []
@@ -171,8 +175,9 @@ def load_config(root: Path) -> ModConfig:
         minecraft = block.get("minecraft_version", version)
         gv = list(block.get("game_versions") or [minecraft])
         lower = str(block.get("minecraft_version_range", "")).strip("[(").split(",")[0]
-        if lower and lower != gv[0]:
-            raise PublishError(f'["{version}"] minecraft_version_range starts at {lower} but game_versions at {gv[0]}')
+        # It may start earlier: a mod that has this one inside can cover more Minecraft versions with one build.
+        if lower and version_order(lower) > version_order(gv[0]):
+            raise PublishError(f'["{version}"] minecraft_version_range starts at {lower}, after game_versions, at {gv[0]}')
         if minecraft not in gv:
             raise PublishError(f'["{version}"] builds against {minecraft}, which is not in game_versions {gv}')
         builds.append(Build(name, gv, int(block.get("java", java_for(minecraft))), loader))

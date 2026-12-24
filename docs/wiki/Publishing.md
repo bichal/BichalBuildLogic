@@ -94,7 +94,7 @@ client_side = "required"             # Modrinth sides; default from [mod] side
 server_side = "required"
 
 [publish.dependencies.celeris]
-type = "required"
+type = "required"                    # the default, or "embedded" if [depends_on.celeris] says embed
 modrinth = "sQphaM3I"
 curseforge = "celeris"               # CurseForge relations use the project slug
 github = "bichal/Celeris"            # README links to it become the site's page
