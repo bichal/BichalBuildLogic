@@ -1,9 +1,9 @@
 """Real Minecraft servers and clients for the checks that need one: `bichal compat`,
 bichal_join.py and bichal_mspt.py.
 
-Everything is installed under a work directory the caller owns. A game is started through a
-script (run.sh, gradlew), which starts Java: it gets a process group of its own, so that
-stopping it stops the game and not only the script.
+Everything is installed under a work directory the caller owns. A game may be started through a
+script (run.sh, xvfb-run), which starts Java: it gets a process group of its own, so that
+stopping it stops the game and not only the script. The clients are bichal_launcher's.
 """
 from __future__ import annotations
 
@@ -16,25 +16,29 @@ import signal
 import subprocess
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
-from bichal_mod import BUILD_LOGIC, BichalError, catalog_version, java_env, obfuscated
+from bichal_mod import BichalError, java_env, open_url
 
-NEOFORGE_MAVEN = "https://maven.neoforged.net/releases/net/neoforged/neoforge"
+NEOFORGED_MAVEN = "https://maven.neoforged.net/releases/net/neoforged"
+FORGE_MAVEN = "https://maven.minecraftforge.net/net/minecraftforge"
 FABRIC_MAVEN = "https://maven.fabricmc.net"
 FABRIC_META = "https://meta.fabricmc.net/v2/versions"
+FABRIC = "fabric-"  # before the version of its loader
 VERSION_MANIFEST = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"
 
 START_TIMEOUT = 60 * 10  # a first start downloads libraries and makes a world
+INSTALL_TIMEOUT = 60 * 15
 CRASH_REPORT = "---- Minecraft Crash Report ----"
+# What a client says that will not get any further, though its window stays open.
+CLIENT_FATAL = ("Failed to start FML", CRASH_REPORT, "ModLoadingException", "Incompatible mods found", "Mod resolution failed")
 
 # --------------------------------------------------------------------------- downloads
 
 
 def fetch_json(url: str) -> object:
     try:
-        with urllib.request.urlopen(url, timeout=60) as response:
+        with open_url(url) as response:
             return json.load(response)
     except (OSError, ValueError) as e:
         raise BichalError(f"cannot read {url}: {e}") from e
@@ -46,7 +50,7 @@ def download(url: str, target: Path) -> Path:
         return target
     partial = target.with_name(target.name + ".part")
     try:
-        with urllib.request.urlopen(url, timeout=60) as response, partial.open("wb") as out:
+        with open_url(url) as response, partial.open("wb") as out:
             shutil.copyfileobj(response, out)
     except OSError as e:
         partial.unlink(missing_ok=True)
@@ -77,13 +81,18 @@ def kill_tree(proc: subprocess.Popen) -> None:
 
 
 def run_logged(command: list[str], cwd: Path, env: dict, log: Path, timeout: float) -> int | None:
-    """Runs `command` to its end with its output in `log`; its exit code, or None when it had to be stopped."""
+    """Runs a game to its end with its output in `log`; its exit code, or None when it had to be stopped, because
+    its time was over or it stayed at the screen that says why it could not load."""
     with log.open("w", encoding="utf-8") as console:
         proc = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=console,
                                 stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + timeout
         try:
-            return proc.wait(timeout)
-        except subprocess.TimeoutExpired:
+            while time.monotonic() < deadline:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    return proc.wait(min(5.0, max(0.0, deadline - time.monotonic())))
+                if any(marker in read_log(log) for marker in CLIENT_FATAL):
+                    return None
             return None
         finally:
             kill_tree(proc)
@@ -196,16 +205,34 @@ class Server:
             self.proc.stdin.close()
 
 
-def install_neoforge_server(root: Path, neoforge: str, env: dict, work: Path, heap: str = "2G") -> list[str]:
-    """NeoForge's dedicated server in `root`; the command that starts it."""
-    installer = download(f"{NEOFORGE_MAVEN}/{neoforge}/neoforge-{neoforge}-installer.jar",
-                         work / f"neoforge-{neoforge}-installer.jar")
-    root.mkdir(parents=True, exist_ok=True)
-    out = subprocess.run(["java", "-jar", str(installer), "--installServer", str(root)],
-                         cwd=root, env=env, capture_output=True, text=True)
+def loader_installer(loader: str, work: Path) -> Path:
+    """The installer of a loader: "21.1.248" is NeoForge; "1.20.1-47.4.10", with Minecraft's version before it, Forge;
+    and "neoforge-1.20.1-47.1.106" the NeoForge of 1.20.1, whose numbers say no more than Forge's."""
+    if loader.startswith("neoforge-"):
+        maven, name, version = NEOFORGED_MAVEN, "forge", loader.removeprefix("neoforge-")
+    elif loader.startswith("1."):
+        maven, name, version = FORGE_MAVEN, "forge", loader
+    else:
+        maven, name, version = NEOFORGED_MAVEN, "neoforge", loader
+    return download(f"{maven}/{name}/{version}/{name}-{version}-installer.jar", work / f"{loader}-installer.jar")
+
+
+def run_installer(installer: Path, option: str, target: Path, env: dict) -> None:
+    """Runs a loader's installer for `target`."""
+    command = ["java", "-jar", str(installer.resolve()), option, str(target.resolve())]
+    try:
+        out = subprocess.run(command, cwd=target, env=env, capture_output=True, text=True, timeout=INSTALL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise BichalError(f"{installer.name} did not finish in {INSTALL_TIMEOUT} s") from None
     if out.returncode != 0:
-        raise BichalError(f"NeoForge {neoforge} installer failed:\n{out.stdout[-2000:]}{out.stderr[-2000:]}")
-    add_jvm_args(root, f"-Xmx{heap}")
+        raise BichalError(f"{installer.name} failed:\n{out.stdout[-2000:]}{out.stderr[-2000:]}")
+
+
+def install_neoforge_server(root: Path, loader: str, env: dict, work: Path) -> list[str]:
+    """The dedicated server of a NeoForge or Forge version (loader_installer) in `root`; the command that starts it."""
+    root.mkdir(parents=True, exist_ok=True)
+    run_installer(loader_installer(loader, work), "--installServer", root, env)
+    add_jvm_args(root, "-Xmx3G")
     return ["bash", "run.sh", "nogui"]
 
 
@@ -215,14 +242,19 @@ def add_jvm_args(root: Path, *args: str) -> None:
         f.write("\n" + "\n".join(args) + "\n")
 
 
+def minecraft_url(minecraft: str) -> str:
+    """What the launcher knows of a Minecraft version: its libraries, its assets, its jars."""
+    entry = next((v for v in fetch_json(VERSION_MANIFEST)["versions"] if v["id"] == minecraft), None)
+    if entry is None:
+        raise BichalError(f"Minecraft {minecraft} is not in Mojang's version manifest")
+    return entry["url"]
+
+
 def install_vanilla_server(root: Path, minecraft: str, work: Path) -> list[str]:
-    """Mojang's server jar for `minecraft`, from the launcher's version manifest."""
+    """Mojang's server jar for `minecraft`."""
     jar = work / f"minecraft-server-{minecraft}.jar"
     if not jar.is_file():
-        entry = next((v for v in fetch_json(VERSION_MANIFEST)["versions"] if v["id"] == minecraft), None)
-        if entry is None:
-            raise BichalError(f"Minecraft {minecraft} is not in Mojang's version manifest")
-        download(fetch_json(entry["url"])["downloads"]["server"]["url"], jar)
+        download(fetch_json(minecraft_url(minecraft))["downloads"]["server"]["url"], jar)
     root.mkdir(parents=True, exist_ok=True)
     shutil.copy2(jar, root / "server.jar")
     return ["java", "-Xmx2G", "-jar", "server.jar", "nogui"]
@@ -237,12 +269,23 @@ def install_fabric_server(root: Path, minecraft: str, loader: str, work: Path) -
         download(f"{FABRIC_META}/loader/{minecraft}/{loader}/{installer}/server/jar", jar)
     root.mkdir(parents=True, exist_ok=True)
     shutil.copy2(jar, root / "fabric-server-launch.jar")
-    return ["java", "-Xmx2G", "-jar", "fabric-server-launch.jar", "nogui"]
+    return ["java", "-Xmx3G", "-jar", "fabric-server-launch.jar", "nogui"]
 
 
 def fabric_api_jar(version: str, work: Path) -> Path:
     return download(f"{FABRIC_MAVEN}/net/fabricmc/fabric-api/fabric-api/{version}/fabric-api-{version}.jar",
                     work / f"fabric-api-{version}.jar")
+
+
+def install_server(root: Path, minecraft: str, loader: str, fabric_api: str, java: int, work: Path, jvm_args: list[str]) -> list[str]:
+    """The server of any loader in `root` ("fabric-<version>", with `fabric_api` in its mods, or what loader_installer takes)."""
+    if loader.startswith(FABRIC):
+        java_command, *rest = install_fabric_server(root, minecraft, loader.removeprefix(FABRIC), work)
+        put_mods(root / "mods", [fabric_api_jar(fabric_api, work)])
+        return [java_command, *jvm_args, *rest]
+    command = install_neoforge_server(root, loader, java_env(java), work)
+    add_jvm_args(root, *jvm_args)
+    return command
 
 
 def write_server_files(root: Path, properties: list[str]) -> None:
@@ -256,113 +299,3 @@ def put_mods(mods: Path, jars: list) -> None:
     mods.mkdir(parents=True)
     for jar in jars:
         shutil.copy2(jar, mods / Path(jar).name)
-
-
-# --------------------------------------------------------------------------- clients
-
-_SETTINGS = """pluginManagement {
-    repositories {
-        gradlePluginPortal()
-        maven("https://maven.neoforged.net/releases/")
-        maven("https://maven.fabricmc.net/")
-    }
-}
-rootProject.name = "game-client"
-"""
-
-_NEOFORGE_BUILD = """plugins {{ id("net.neoforged.moddev") version "{moddev}" }}
-java {{ toolchain {{ languageVersion = JavaLanguageVersion.of({java}) }} }}
-neoForge {{
-    {game}
-    runs {{
-        create("client") {{
-            client()
-            gameDirectory = file("run")
-            jvmArguments.addAll({jvm_args})
-            programArguments.addAll({program_args})
-        }}
-    }}
-}}
-"""
-
-_FABRIC_BUILD = """plugins {{ id("{plugin}") version "{loom}" }}
-java {{ toolchain {{ languageVersion = JavaLanguageVersion.of({java}) }} }}
-dependencies {{
-    minecraft("com.mojang:minecraft:{minecraft}")
-    {mappings}
-    {configuration}("net.fabricmc:fabric-loader:{loader}")
-}}
-loom {{
-    runs {{
-        named("client") {{
-            runDir("run")
-            vmArgs({jvm_args})
-            programArgs({program_args})
-        }}
-    }}
-}}
-"""
-
-
-def _kotlin_list(values: list[str]) -> str:
-    # A JSON string is a Kotlin one but for `$`, which starts a template.
-    return "listOf<String>(" + ", ".join(json.dumps(v).replace("$", "\\$") for v in values) + ")"
-
-
-class Client:
-    """A throwaway Gradle project in `root` whose `runClient` is a game client, with its game directory in `root/run`.
-
-    NeoForge and vanilla clients are ModDevGradle runs, Fabric ones Loom's, which remaps the release jars in
-    `run/mods` to the names of the development game when it starts.
-    """
-
-    def __init__(self, root: Path, build: str, options: list[str], gradle_java: int):
-        self.root, self.game, self.gradle_java = root, root / "run", gradle_java
-        self.game.mkdir(parents=True, exist_ok=True)
-        if not (root / "gradlew").is_file():
-            shutil.copy2(BUILD_LOGIC / "gradlew", root / "gradlew")
-            shutil.copytree(BUILD_LOGIC / "gradle", root / "gradle")
-        (root / "settings.gradle.kts").write_text(_SETTINGS, encoding="utf-8")
-        (root / "build.gradle.kts").write_text(build, encoding="utf-8")
-        (self.game / "options.txt").write_text("\n".join(options) + "\n", encoding="utf-8")
-        # FML's early loading window is flaky under Xvfb (an NPE reading its own config in
-        # GlDebug on 21.7/21.8 runs); it is not what is being checked.
-        (self.game / "config").mkdir(exist_ok=True)
-        (self.game / "config" / "fml.toml").write_text("earlyWindowControl = false\n", encoding="utf-8")
-
-    @classmethod
-    def neoforge(cls, root: Path, version: str, java: int, options: list[str], jvm_args: list[str] = (),
-                 program_args: list[str] = (), vanilla: bool = False) -> "Client":
-        """`version`: of NeoForge or, for a `vanilla` client (Minecraft and nothing else), of NeoForm."""
-        return cls(root, _NEOFORGE_BUILD.format(
-            moddev=catalog_version("moddev"), java=java,
-            game=f'{"neoFormVersion" if vanilla else "version"} = "{version}"',
-            jvm_args=_kotlin_list(list(jvm_args)), program_args=_kotlin_list(list(program_args))), options, 21)
-
-    @classmethod
-    def fabric(cls, root: Path, minecraft: str, loader: str, java: int, options: list[str], jvm_args: list[str] = (),
-               program_args: list[str] = ()) -> "Client":
-        remap = obfuscated(minecraft)
-        return cls(root, _FABRIC_BUILD.format(
-            plugin="net.fabricmc.fabric-loom-remap" if remap else "net.fabricmc.fabric-loom",
-            loom=catalog_version("loom"), java=java, minecraft=minecraft, loader=loader,
-            mappings="mappings(loom.officialMojangMappings())" if remap else "",
-            configuration="modImplementation" if remap else "implementation",
-            jvm_args=_kotlin_list(list(jvm_args)), program_args=_kotlin_list(list(program_args))),
-            options, 25)  # Loom 1.18 itself needs Gradle on Java 25
-
-    def command(self) -> list[str]:
-        command = ["bash", "gradlew", "runClient", "--no-daemon", "--console=plain", "--no-watch-fs"]
-        jdks = ",".join(k for k in ("JAVA_HOME_21_X64", "JAVA_HOME_25_X64") if k in os.environ)
-        if jdks:
-            command.append(f"-Dorg.gradle.java.installations.fromEnv={jdks}")
-        if not os.environ.get("DISPLAY") and shutil.which("xvfb-run"):
-            command = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", *command]
-        return command
-
-    def env(self) -> dict[str, str]:
-        env = java_env(self.gradle_java)
-        # 26.3+ opens its window through SDL3, whose GLX visual matching finds nothing on
-        # Xvfb + Mesa; EGL (what Mesa offers there anyway) works. GLFW-era versions ignore it.
-        env.setdefault("SDL_VIDEO_FORCE_EGL", "1")
-        return env

@@ -412,6 +412,26 @@ class Errors(unittest.TestCase):
                 pp.main(["check", "--mod", tmp, "--out", f"{tmp}/out", "--targets", "modrnth"])
 
 
+class ForgePlan(unittest.TestCase):
+    """The NeoForge build of Minecraft 1.20.1, which is one for Forge: a file for both."""
+
+    def test_both_loaders_on_the_sites(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_mod(Path(tmp))
+            toml = root / "mod.stonecutter.properties.toml"
+            toml.write_text(toml.read_text().replace("1.21.1", "1.20.1").replace('"1.21"', '"1.20"')
+                            .replace('vcs_version = "1.20.1"', 'vcs_version = "1.20.1"\nloaders = ["neoforge", "fabric"]'))
+            plan = pp.build_plan(pp.load_config(root), root / "build" / "libs", "v1.2.0")
+        forge = plan["files"][0]
+        self.assertEqual((forge["build"], forge["java"]), ("1.20.1", 17))
+        self.assertEqual((forge["display_name"], forge["version_number"]), ("1.2.0 1.20–1.20.1 Forge", "1.2.0-1.20.(0-1)"))
+        self.assertEqual(pp.LOADERS[forge["loader"]]["modrinth"], ["forge", "neoforge"])
+        errors = []
+        FakeCurseForge().ids(forge, plan, errors)
+        self.assertIn("CurseForge has no modloader version 'Forge' (1.20.1)", errors)
+        self.assertNotIn("CurseForge has no modloader version 'NeoForge' (1.20.1)", errors)
+
+
 class FabricPlan(unittest.TestCase):
     """[stonecutter] loaders = ["neoforge", "fabric"]: one file per loader and build."""
 

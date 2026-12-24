@@ -6,6 +6,9 @@ downloaded and decompiled once per machine, whatever the number of mods.
 
 | Version | NeoForge | Java |
 |---|---|---|
+| `1.20.1` | Forge 47.4 | 17 |
+| `1.20.4` | 20.4 | 17 |
+| `1.20.6` | 20.6 | 21 |
 | `1.21.1` | 21.1 | 21 |
 | `1.21.10` | 21.10 | 21 |
 | `1.21.11` | 21.11 | 21 |
@@ -13,7 +16,8 @@ downloaded and decompiled once per machine, whatever the number of mods.
 
 ## What a mod builds and claims
 
-A mod picks the `bichal` profile, which lists them, and says for each what its jar runs on:
+A mod picks a profile and says for each version what its jar runs on. `bichal` has those from 1.21.1 on, and
+`bichal_1_20` those of 1.20 too:
 
 ```toml
 [stonecutter]
@@ -27,10 +31,24 @@ neo_version_range = "[21.7,21.11)"
 game_versions = ["1.21.7", "1.21.8", "1.21.9", "1.21.10"]   # what the jar is published for
 ```
 
-Claim only what [bichal compat](Checks-on-real-games.md#other-versions-a-jar-claims) passes on.
+Claim only what [bichal compat](Checks-on-real-games.md#the-versions-a-jar-claims) passes on.
 
 `extra_versions` adds versions to the profile, and `versions = [...]` replaces it. Any key of the matrix can be set in
 the mod's block too, at the price of another download.
+
+## 1.20.x
+
+- NeoForge began on 1.20.1 as a copy of Forge that runs its mods. So that build is made for Forge
+  (`bichal.forge-mod`), its jar has a `mods.toml`, and it is published for both. Forge runs the game under other names,
+  and the jar is remapped to them as Fabric's is.
+- Sources are written for NeoForge. `[stonecutter.replace.forge_*]` in the common TOML turns its packages into Forge's,
+  and `new ResourceLocation(...)` stands in for the factory methods of 1.21. What else differs goes in a comment such as
+  `//? if neoforge && <1.20.2 {`.
+- A `neoforge.mods.toml` becomes the `mods.toml` those versions read, with the `mandatory` they ask of each dependency.
+- NeoForge has a build for ModDevGradle from 20.4 on, so the one of 1.20.4 serves 1.20.2 and 1.20.3 as well.
+- Up to 1.20.4 the game runs on Java 17, and so does the mod: Stonecutter leaves out what needs more
+  (`[jvm.modules.<name>] min_java`).
+- Forge brings no MixinExtras.
 
 ## Working on a few of them
 

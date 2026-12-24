@@ -45,7 +45,8 @@ object RequiredMods {
 
         val sources = project.tasks.register("requiredModsSources", RequiredModsSourcesTask::class.java) {
             description = "The window that offers to download the mods this one needs."
-            loader.set(props.loader)
+            loader.set(if (props.isFabric) BichalSettingsPlugin.FABRIC else BichalSettingsPlugin.NEOFORGE)
+            minecraft.set(props.mcVersion)
             values.set(mapOf(PACKAGE to "$base.requiredmods", "@mod_id@" to props.modId, "@mod_name@" to (mod["name"] ?: props.modId)))
             output.set(project.layout.buildDirectory.dir("generated/requiredMods/java"))
         }
@@ -83,11 +84,11 @@ object RequiredMods {
         }
     }
 
-    /** The sources and languages for one [loader], by path, with the [values] in place. */
-    internal fun templates(loader: String, values: Map<String, String>): Map<String, String> = buildMap {
+    /** The sources for one [loader] and version of [minecraft], by path, with the [values] in place. */
+    internal fun templates(loader: String, minecraft: String, values: Map<String, String>): Map<String, String> = buildMap {
         val folder = PACKAGE.replace('.', '/')
         for ((from, name) in COMMON.map { "common" to it } + (loader to "Loader")) {
-            val text = read("$TEMPLATES/$from/$folder/$name.java")
+            val text = JvmModulePreprocessor.process(read("$TEMPLATES/$from/$folder/$name.java"), minecraft)
             put("${values.getValue(PACKAGE).replace('.', '/')}/$name.java", values.entries.fold(text) { all, (key, value) -> all.replace(key, value) })
         }
     }
@@ -114,11 +115,12 @@ object RequiredMods {
 @CacheableTask
 abstract class RequiredModsSourcesTask @Inject constructor(private val fileSystem: FileSystemOperations) : DefaultTask() {
     @get:Input abstract val loader: Property<String>
+    @get:Input abstract val minecraft: Property<String>
     @get:Input abstract val values: MapProperty<String, String>
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction
-    fun write() = writeAll(fileSystem, output, RequiredMods.templates(loader.get(), values.get()))
+    fun write() = writeAll(fileSystem, output, RequiredMods.templates(loader.get(), minecraft.get(), values.get()))
 }
 
 @CacheableTask

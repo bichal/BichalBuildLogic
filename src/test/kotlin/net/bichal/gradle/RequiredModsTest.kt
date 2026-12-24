@@ -13,13 +13,14 @@ class RequiredModsTest {
 
     @Test
     fun `the code goes in the package of the mod`() {
-        for (loader in listOf("neoforge", "fabric")) {
-            val sources = RequiredMods.templates(loader, values)
+        for ((loader, minecraft) in listOf("neoforge" to "26.1", "fabric" to "26.1", "neoforge" to "1.20.1")) {
+            val sources = RequiredMods.templates(loader, minecraft, values)
             assertTrue("com/example/demo/requiredmods/Loader.java" in sources)
             for ((path, text) in sources) {
                 assertTrue(text.startsWith("package com.example.demo.requiredmods;"), path)
-                assertFalse("net.bichal" in text || "@mod" in text, path)
+                assertFalse("net.bichal" in text || "@mod" in text || "//?" in text, path)
             }
+            assertEquals(minecraft == "1.20.1", "net.minecraftforge" in sources.getValue("com/example/demo/requiredmods/Loader.java"))
             assertTrue("\"demo\"" in sources.getValue("com/example/demo/requiredmods/RequiredMods.java"))
         }
     }
@@ -28,7 +29,7 @@ class RequiredModsTest {
     fun `every text in every language`() {
         val keys = RequiredMods.languages().values.map { Regex("\"(required_mods[^\"]*)\":").findAll(it).map { key -> key.groupValues[1] }.toList() }
         assertEquals(1, keys.toSet().size)
-        val screen = RequiredMods.templates("fabric", values).getValue("com/example/demo/requiredmods/RequiredModsScreen.java")
+        val screen = RequiredMods.templates("fabric", "26.1", values).getValue("com/example/demo/requiredmods/RequiredModsScreen.java")
         val used = Regex("text\\(([^)]*?)[,)]").findAll(screen).flatMap { call -> Regex("\"([a-z.]+)\"").findAll(call.groupValues[1]).map { it.groupValues[1] } }.toSet()
         assertEquals(keys[0].map { it.removePrefix("required_mods.") }.toSet(), used)
     }

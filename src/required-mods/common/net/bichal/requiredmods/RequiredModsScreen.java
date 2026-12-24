@@ -69,11 +69,36 @@ public final class RequiredModsScreen extends Screen {
                 .tooltip(Tooltip.create(text("download.tooltip", mod.file(), String.format(Locale.ROOT, "%.1f", mod.size() / 1e6), URI.create(mod.url()).getHost())))
                 .build());
         buttons[index].active = canStart(download);
-        addRenderableWidget(Button.builder(text("page"), button -> ConfirmLinkScreen.confirmLinkNow(this, URI.create(mod.page())))
+        addRenderableWidget(Button.builder(text("page"), button -> openPage(mod))
                 .bounds(left + wide + BUTTON + 8, y, BUTTON, 20)
                 .tooltip(Tooltip.create(text("page.tooltip", mod.page())))
                 .build());
     }
+
+    private void openPage(RequiredMod mod) {
+        //? >=1.21 {
+        ConfirmLinkScreen.confirmLinkNow(this, URI.create(mod.page()));
+        //?} else {
+        /*
+        show(new ConfirmLinkScreen(open -> {
+            if (open) {
+                net.minecraft.Util.getPlatform().openUri(mod.page());
+            }
+            show(this);
+        }, mod.page(), false));
+        */
+        //?}
+    }
+
+    //? <1.20.2 {
+    /*
+    @Override
+    public void render(net.minecraft.client.gui.GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        renderBackground(graphics);
+        super.render(graphics, mouseX, mouseY, partialTick);
+    }
+    */
+    //?}
 
     @Override
     public void tick() {

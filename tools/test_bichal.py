@@ -506,10 +506,7 @@ class Releases(ModFixture):
         self.assertEqual(bichal_release.changelog_text(self.root, "1.0.0-beta.1"), "")
         self.changelog("1.0.0", "* Everything\n")
         self.assertEqual(bichal_release.changelog_text(self.root, "1.0.0"), "* Everything\n")
-        beta = bichal_release.changelog_text(self.root, "1.0.0-beta.2", "https://example.com/issues")
-        self.assertIn("**Beta 2 of 1.0.0**", beta)
-        self.assertIn("https://example.com/issues", beta)
-        self.assertTrue(beta.endswith("\n\n* Everything\n"))
+        self.assertEqual(bichal_release.changelog_text(self.root, "1.0.0-beta.2"), "* Everything\n")
         self.changelog("1.0.0-beta.2", "* One thing\n")
         self.assertEqual(bichal_release.changelog_text(self.root, "1.0.0-beta.2"), "* One thing\n")
 
@@ -653,12 +650,12 @@ class Versions(unittest.TestCase):
 
     def test_profile_and_excludes(self):
         profile = [row["version"] for row in bichal_versions.matrix()]
-        self.assertEqual(self.mod.available_versions, profile)
-        self.assertEqual(self.mod.stonecutter_versions, [v for v in profile if v not in ("1.21.11", "26.1")])
+        self.assertEqual(self.mod.available_versions, [v for v in profile if not v.startswith("1.20")])
+        self.assertEqual(self.mod.stonecutter_versions, [v for v in self.mod.available_versions if v not in ("1.21.11", "26.1")])
         # the mod's block adds its claim, the common block keeps the builds
         block = self.mod.config["1.21.10"]
         self.assertEqual(block["minecraft_version_range"], "[1.21.10,1.21.11)")
-        self.assertEqual(block["neo_version"], bichal_versions.matrix()[1]["neoforge"])
+        self.assertIn(("1.21.10", block["neo_version"]), [(row["version"], row["neoforge"]) for row in bichal_versions.matrix()])
 
     def test_neoforge_releases(self):
         self.assertEqual([bichal_versions.minecraft_of(v) for v in
@@ -674,33 +671,56 @@ class Versions(unittest.TestCase):
         table = bichal_versions.neoforge_table("1.21.2", xml)
         self.assertEqual([line.split()[0] for line in table], ["minecraft", "1.21.2", "1.21.10", "26.1"])
 
+    def test_newest_loaders(self):
+        versions = {
+            bichal_versions.NEOFORGE_METADATA: ("20.4.9", "20.4.10", "21.0.167", "21.1.9-beta"),
+            bichal_versions.FORGE_METADATA: ("1.20.1-47.4.9", "1.20.1-47.4.32", "1.20-46.0.14", "1.20.2-48.1.0"),
+            bichal_versions.NEOFORGE_OF_FORGE_METADATA: ("1.20.1-47.1.99", "1.20.1-47.1.106"),
+            bichal_versions.FABRIC_API_METADATA: ("0.92.9+1.20.1", "0.92.13+1.20.1")}
+        with mock.patch.object(bichal_versions, "fetch", lambda url: "".join(f"<version>{v}</version>" for v in versions[url])):
+            self.assertEqual(bichal_versions.newest_loaders(), {
+                "neoforge": {"1.20.4": ["20.4.10"], "1.21": ["21.0.167"], "1.21.1": ["21.1.9-beta"], "1.20": ["1.20-46.0.14"],
+                             "1.20.1": ["1.20.1-47.4.32", "neoforge-1.20.1-47.1.106"]},  # and not Forge's 1.20.2
+                "fabric": {"1.20.1": ["0.92.13+1.20.1"]}})
+
     def test_compat_plan_and_ranges(self):
-        xml = "".join(f"<version>{v}</version>" for v in ("21.0.167", "21.1.248", "21.4.150", "21.4.158", "21.10.64"))
-        releases = bichal_versions.neoforge_releases(xml)
-        self.mod.config["1.21.1"]["game_versions"] = ["1.21", "1.21.1", "1.21.4"]
-        self.assertEqual(bichal_compat.plan(self.mod, releases), [])  # no [compat] table
+        loaders = {"neoforge": {"1.21": ["21.0.167"], "1.21.1": ["21.1.248", "another"]}, "fabric": {"1.21": ["0.1+1.21"]}}
+        self.mod.config["1.21.1"]["game_versions"] = ["1.21", "1.21.1"]
+        self.assertEqual(bichal_compat.plan(self.mod, loaders, ["1.21.1"]), [])  # no [compat] table
         self.mod.config["compat"] = {"report": "r.txt"}
-        builds = bichal_compat.plan(self.mod, releases)
-        self.assertEqual(builds, [{"version": "1.21.1", "java": 21, "targets": [
-            {"minecraft": "1.21", "neoforge": "21.0.167", "java": 21},
-            {"minecraft": "1.21.4", "neoforge": "21.4.158", "java": 21}]}])
+        self.assertEqual(bichal_compat.plan(self.mod, loaders, ["1.21.1"]), [{"build": "1.21.1", "version": "1.21.1", "targets": [
+            {"minecraft": "1.21", "loader": "21.0.167", "fabric_api": "", "java": 21},
+            {"minecraft": "1.21.1", "loader": "21.1.248", "fabric_api": "", "java": 21},
+            {"minecraft": "1.21.1", "loader": "another", "fabric_api": "", "java": 21}]}])
         self.mod.config["1.21.1"]["game_versions"] = ["1.21.2"]
         with self.assertRaises(BichalError):
-            bichal_compat.plan(self.mod, releases)
+            bichal_compat.plan(self.mod, loaders, ["1.21.1"])
+        self.mod.config["1.21.1"]["game_versions"] = ["1.21"]
+        self.mod.config["fabric"]["loader_version"] = "0.19.5"
         self.mod.config["stonecutter"].update(loaders=["neoforge", "fabric"], fabric_only=["1.21.1"])
-        self.assertEqual(bichal_compat.plan(self.mod, releases), [], "no NeoForge jar to check")
+        self.assertEqual(bichal_compat.plan(self.mod, loaders, ["1.21.1"]), [
+            {"build": "1.21.1-fabric", "version": "1.21.1", "targets": [
+                {"minecraft": "1.21", "loader": "fabric-0.19.5", "fabric_api": "0.1+1.21", "java": 21}]}])
         toml = ('[[dependencies.velox]]\nmodId = "neoforge"\nversionRange = "[21.1,21.2)"\n'
                 '[[dependencies.velox]]\nmodId = "celeris"\nversionRange = "[0.2.0,)"\n'
                 '[[dependencies.velox]]\nmodId = "minecraft"\nversionRange = "[1.21.1,1.21.2)"\n')
         widened = bichal_compat.widen_ranges(toml)
         self.assertEqual(widened.count('versionRange = "[0,)"'), 2)
         self.assertIn('versionRange = "[0.2.0,)"', widened)
+        jar, copy = self.root / "a.jar", self.root / "b.jar"
+        with zipfile.ZipFile(jar, "w") as z:
+            z.writestr("fabric.mod.json", '{"depends": {"minecraft": ">=1.21 <1.21.5", "celeris": ">=0.2"}}')
+            z.writestr("META-INF/mods.toml", toml)
+        bichal_compat.copy_widened(jar, copy)
+        with zipfile.ZipFile(copy) as z:
+            self.assertEqual(json.loads(z.read("fabric.mod.json"))["depends"], {"minecraft": "*", "celeris": ">=0.2"})
+            self.assertEqual(z.read("META-INF/mods.toml").decode(), widened)
 
     def test_a_client_check_needs_a_report(self):
         self.mod.config["compat"] = {"side": "client"}
         with self.assertRaises(BichalError):
-            bichal_compat.run_client(self.mod, "1.21.1", {"minecraft": "1.21", "neoforge": "21.0.167", "java": 21},
-                                     Path(self.tmp.name))
+            bichal_compat.run_client(self.mod, {"build": "1.21.1", "version": "1.21.1"},
+                                     {"minecraft": "1.21", "loader": "21.0.167", "fabric_api": "", "java": 21}, Path(self.tmp.name))
 
     def test_compat_reads_the_dependency_at_its_release(self):
         toml = b'["1.21.10"]\ngame_versions = ["1.21.7", "1.21.10"]\n'
@@ -722,23 +742,25 @@ class Versions(unittest.TestCase):
         self.assertEqual(asked, ["mod.stonecutter.properties.toml?ref=v0.4.0"] * 3 + ["mod.stonecutter.properties.toml"])
 
     def test_targets(self):
-        xml = "".join(f"<version>{v}</version>" for v in ("1.21.1-20240808.1", "1.21.1-20240808.144430", "1.21.10-1"))
-        row = bichal_versions.targets(["1.21.1"], xml)[0]
-        self.assertEqual((row["version"], row["java"], row["neoform"]), ("1.21.1", 21, "1.21.1-20240808.144430"))
+        row = bichal_versions.targets(["1.21.1"])[0]
+        self.assertEqual((row["version"], row["java"]), ("1.21.1", 21))
         self.assertTrue(row["neoforge"] and row["fabric_loader"] and row["fabric_api"])
         with self.assertRaises(BichalError):
-            bichal_versions.targets(["1.20.1"], xml)
+            bichal_versions.targets(["1.19.4"])
 
     def test_matrix_java(self):
         java = {row["version"]: row["java"] for row in bichal_versions.matrix()}
-        self.assertEqual((java["1.21.1"], java["26.1"]), (21, 25))
+        self.assertEqual((java["1.20.4"], java["1.20.6"], java["1.21.1"], java["26.1"]), (17, 21, 21, 25))
 
     def test_table_states(self):
-        rows = {r.version: r.mods["prof"] for r in bichal_versions.table([self.mod])}
+        def states() -> dict[str, str]:
+            return {r.version: r.mods["prof"] for r in bichal_versions.table([self.mod]) if not r.version.startswith("1.20")}
+        self.assertEqual({r.mods["prof"] for r in bichal_versions.table([self.mod]) if r.version.startswith("1.20")}, {"-"})
+        rows = states()
         self.assertEqual(rows, {"1.21.1": "builds", "1.21.10": "builds", "1.21.11": "excluded", "26.1": "excluded"})
         bichal_versions.use(self.mod, ["1.21.10", "26.1"], switch=False)
         self.assertEqual(bichal_versions.local_subset(self.mod), ["1.21.10", "26.1"])
-        rows = {r.version: r.mods["prof"] for r in bichal_versions.table([self.mod])}
+        rows = states()
         # the active version is always configured, so it counts as local
         self.assertEqual(rows, {"1.21.1": "local", "1.21.10": "local", "1.21.11": "skipped", "26.1": "local"})
         bichal_versions.use_all(self.mod, reset=False)
@@ -757,17 +779,19 @@ class Versions(unittest.TestCase):
         self.assertFalse((self.root / ".bichal/versions").exists())
 
     def test_cache_detection_and_clean(self):
-        used = bichal_versions.matrix()[0]["neoforge"]
+        used = next(row["neoforge"] for row in bichal_versions.matrix() if row["version"] == "1.21.1")
         self.neoforge_dir(used)
         stale = self.neoforge_dir("21.1.1")
-        self.assertEqual(bichal_versions.cached_neoforge_versions(), ["21.1.1", used])
+        forge = bichal_versions.matrix()[0]["neoforge"]
+        (self.home / "caches/modules-2/files-2.1/net.minecraftforge/forge" / forge).mkdir(parents=True)
+        self.assertEqual(list(bichal_versions.neoforge_cache()), [forge, "21.1.1", used])
         self.assertEqual(bichal_versions.stale_neoforge(), ["21.1.1"])
         report = bichal_versions.clean(["21.1.1"], dry_run=True)
         self.assertIn("would remove NeoForge 21.1.1 (2.0 KB)", report)
         self.assertTrue(stale.is_dir())
         bichal_versions.clean(["21.1.1"], dry_run=False)
         self.assertFalse(stale.exists())
-        self.assertEqual(bichal_versions.cached_neoforge_versions(), [used])
+        self.assertEqual(list(bichal_versions.neoforge_cache()), [forge, used])
 
     def test_ci_plan_default(self):
         plan = bichal_ci.plan(self.mod)

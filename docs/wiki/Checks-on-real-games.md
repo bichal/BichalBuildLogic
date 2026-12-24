@@ -1,13 +1,15 @@
 # Checks on real games
 
-Three checks install Minecraft and start it. They share `tools/bichal_game.py`, which runs servers and clients, with or
-without NeoForge or Fabric.
+Three checks install Minecraft and start it, on its own or with Forge, NeoForge or Fabric. `tools/bichal_game.py` has the
+servers. `tools/bichal_launcher.py` has the clients, and puts them together as a launcher does: Mojang's files, and what
+the loader's installer makes of them.
 
-## Other versions a jar claims
+## The versions a jar claims
 
 One jar may serve several Minecraft versions: `game_versions` in its `["<version>"]` block. `bichal compat` installs the
-NeoForge server of each one it was not built for, with the mod's jar, and runs the mod's own check there. The version
-ranges of the jar are widened first, as they are what is being checked.
+server of each one, with the newest version of the jar's loader and the mod's jar, and runs the mod's own check there.
+On 1.20.1 it runs twice, on Forge and on NeoForge. The version ranges of the jar are widened first, as they are what is
+being checked.
 
 ```toml
 [compat]

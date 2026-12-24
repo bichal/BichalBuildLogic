@@ -12,6 +12,7 @@ import dataclasses
 import os
 import re
 import tomllib
+import urllib.request
 from pathlib import Path
 
 BUILD_LOGIC = Path(__file__).resolve().parent.parent
@@ -187,13 +188,20 @@ def load_mod(root: Path, build_logic: Path = BUILD_LOGIC) -> Mod:
 
 
 def obfuscated(minecraft: str) -> bool:
-    """Minecraft 1.x: obfuscated, on Java 21. 26.x has Mojang's names (ModBuildProperties.isObfuscated)."""
+    """Minecraft 1.x: obfuscated. 26.x has Mojang's names (ModBuildProperties.isObfuscated)."""
     return minecraft.startswith("1.")
 
 
 def java_for(minecraft: str) -> int:
     """Same rule as ModBuildProperties.requiredJava."""
-    return 21 if obfuscated(minecraft) else 25
+    if not obfuscated(minecraft):
+        return 25
+    return 21 if version_order(minecraft) >= version_order("1.20.5") else 17
+
+
+def is_forge(minecraft: str) -> bool:
+    """Whether the NeoForge build for `minecraft` is one for Forge, which NeoForge then ran the mods of (ModBuildProperties.isForge)."""
+    return version_order(minecraft) < version_order("1.20.2")
 
 
 def version_order(version: str) -> list[tuple]:
@@ -215,6 +223,11 @@ def java_env(java: int) -> dict[str, str]:
     env = dict(os.environ, JAVA_HOME=java_home(java))
     env["PATH"] = f"{env['JAVA_HOME']}/bin{os.pathsep}{env['PATH']}"
     return env
+
+
+def open_url(url: str):
+    # A name of our own: Forge's Maven turns Python's default one away.
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "minecraft-build-tools/1.0"}), timeout=60)
 
 
 # --------------------------------------------------------------------------- registry

@@ -2,6 +2,7 @@ package net.bichal.gradle
 
 import org.gradle.api.file.DuplicatesStrategy
 import org.gradle.api.GradleException
+import org.gradle.api.JavaVersion
 import org.gradle.api.Project
 import org.gradle.api.artifacts.ModuleDependency
 import org.gradle.api.tasks.Copy
@@ -43,9 +44,11 @@ object ModPackaging {
                 ?: TomlBlockReader.find(tables, "mod")?.entries?.get("license")
                 ?: throw GradleException("[bichal] Declare the code license as [legal] code (SPDX id).")
             put("mod_license", license)
+            put("java_version", props.requiredJava.majorVersion)
             // NeoForge metadata only: fabric_only versions (no NeoForge release) have none.
             if (!props.isFabric) {
-                put("loader_version_range", props.req(project, "neoforge.loader_version_range"))
+                put("loader_version_range", props.optional(project, "loader_version_range")
+                    .ifEmpty { props.req(project, "neoforge.loader_version_range") })
                 put("neo_version_range", props.req(project, "neo_version_range"))
             }
             put("minecraft_version_range", props.req(project, "minecraft_version_range"))
@@ -85,9 +88,9 @@ object ModPackaging {
         return parts.joinToString(" ").ifEmpty { "*" }
     }
 
-    /** The jar a release ships: Loom's remapped jar for obfuscated Fabric builds, otherwise `jar`. */
+    /** The jar a release ships: the one with the names of the production game, on Fabric (1.x) and Forge, otherwise `jar`. */
     fun releaseJar(project: Project): String =
-        if (project.tasks.names.contains("remapJar")) "remapJar" else "jar"
+        listOf("remapJar", "reobfJar").firstOrNull { it in project.tasks.names } ?: "jar"
 
     fun releaseSourcesJar(project: Project): String =
         if (project.tasks.names.contains("remapSourcesJar")) "remapSourcesJar" else "sourcesJar"
@@ -123,10 +126,47 @@ object ModPackaging {
         project.tasks.named("processResources", ProcessResources::class.java) {
             val values = modsTomlProperties(node, props, tables)
             values.forEach { (key, value) -> inputs.property(key, value) }
-            filesMatching("META-INF/neoforge.mods.toml") { expand(values) }
+            val older = legacyMetadata(props)
+            inputs.property("metadata", older.toString())
+            older?.packMetadata(values.getValue("mod_name"))?.let { pack ->
+                inputs.property("pack", pack)
+                doLast { (this as ProcessResources).destinationDir.resolve("pack.mcmeta").writeText(pack) }
+            }
+            filesMatching("META-INF/neoforge.mods.toml") {
+                expand(values)
+                if (older != null) {
+                    name = "mods.toml"
+                    filter { older.line(it) }
+                }
+            }
             filesMatching("fabric.mod.json") { expand(values) }
         }
     }
+
+    /** NeoForge's metadata as Minecraft versions before 1.20.5 read it: `mods.toml`, with `mandatory` in the dependencies. */
+    internal data class LegacyMetadata(val forge: Boolean) {
+        fun line(line: String): String = when {
+            forge && NEOFORGE_ID.matches(line) -> "modId = \"${ModBuildProperties.FORGE}\""
+            else -> when (val type = DEPENDENCY_TYPE.matchEntire(line)?.groupValues?.get(1)) {
+                null -> line
+                "required", "optional" -> "$line\nmandatory = ${type == "required"}"
+                else -> throw GradleException("[bichal] neoforge.mods.toml: before Minecraft 1.20.5 no dependency can be \"$type\".")
+            }
+        }
+
+        /** The `pack.mcmeta` without which Forge leaves a mod's assets out. */
+        fun packMetadata(mod: String): String? =
+            """{"pack": {"description": "Resources of $mod", "pack_format": $PACK_FORMAT}}""".takeIf { forge }
+
+        private companion object {
+            const val PACK_FORMAT = 15 // Minecraft 1.20 and 1.20.1
+            val DEPENDENCY_TYPE = Regex("""\s*type\s*=\s*"(\w+)"\s*""")
+            val NEOFORGE_ID = Regex("""\s*modId\s*=\s*"neoforge"\s*""")
+        }
+    }
+
+    private fun legacyMetadata(props: ModBuildProperties): LegacyMetadata? =
+        LegacyMetadata(props.isForge).takeIf { props.requiredJava < JavaVersion.VERSION_21 } // 1.20.5 brought both
 
     fun resources(project: Project, props: ModBuildProperties, tables: List<TomlBlockReader.Table>) {
         metadata(project, project, props, tables)
@@ -175,9 +215,9 @@ object ModPackaging {
         // one get a local build through an explicit `publishToMavenLocal`.
     }
 
-    /** The configuration a mod comes in through as [name]: `modImplementation` where Loom has to remap it. */
+    /** The configuration a mod comes in through as [name]: `modImplementation` where its names have to change. */
     private fun modConfiguration(props: ModBuildProperties, name: String): String =
-        if (props.isFabric && props.obfuscated) "mod${name.replaceFirstChar { it.uppercase() }}" else name
+        if (props.isForge || props.isFabric && props.obfuscated) "mod${name.replaceFirstChar { it.uppercase() }}" else name
 
     /**
      * `[mod] mod_menu = true`: the Fabric builds compile against Mod Menu's API, in the version of the

@@ -55,7 +55,7 @@ data class ModBuildProperties(
     val natives: Map<String, NativeLibrarySpec> = emptyMap(),
     /** Per-system jars from `[publish] platforms` (see [PlatformJars]). */
     val publishPlatforms: List<String> = emptyList(),
-    /** "neoforge" or "fabric" (nodes named `<version>-fabric`). */
+    /** "neoforge", "forge" up to Minecraft 1.20.1, or "fabric" (nodes named `<version>-fabric`). */
     val loader: String = BichalSettingsPlugin.NEOFORGE,
     /** Fabric only: `[fabric] loader_version` and the version's `fabric_api_version`. */
     val fabricLoaderVersion: String = "",
@@ -63,10 +63,20 @@ data class ModBuildProperties(
 ) {
     val isFabric: Boolean get() = loader == BichalSettingsPlugin.FABRIC
 
+    /** Forge, up to Minecraft 1.20.1. What a build script says of NeoForge holds for it, unless it says otherwise. */
+    val isForge: Boolean get() = loader == FORGE
+
+    /** Forge: where the mixins' names in the production game are. The `refmap` of the mod's mixin configurations. */
+    val refmap: String get() = "$modId.refmap.json"
+
     /** Whether the game being built against is obfuscated ([isObfuscated]). */
     val obfuscated: Boolean get() = isObfuscated(mcVersion)
 
     companion object {
+        /** The first Minecraft version of NeoForge as it is now. Its 1.20.1 is Forge, down to the packages. */
+        const val FIRST_NEOFORGE = "1.20.2"
+        const val FORGE = "forge"
+
         /**
          * Minecraft 1.x ships obfuscated: on Fabric, mods are remapped to intermediary names and the mods they
          * use come in through Loom's `mod*` configurations. 26.x has Mojang's names and nothing to remap.
@@ -129,7 +139,9 @@ data class ModBuildProperties(
                 return parsedFlag
             }
 
-            val jvmModules = moduleNames.associateWith { name ->
+            // min_java: a module that needs a newer Java than this Minecraft version runs on is left out of its jar.
+            val usable = moduleNames.filter { optional("jvm.modules.$it.min_java", "0").toInt() <= requiredJava.majorVersion.toInt() }
+            val jvmModules = usable.associateWith { name ->
                 val declaredAddToRuntime = optional("jvm.modules.$name.add_to_runtime", "true").toBoolean()
                 val effectiveAddToRuntime = runtimeOverride(name) ?: declaredAddToRuntime
                 if (effectiveAddToRuntime != declaredAddToRuntime) {
@@ -165,7 +177,11 @@ data class ModBuildProperties(
                 jvmModules = jvmModules,
                 natives = NativeLibrarySpec.from(tables),
                 publishPlatforms = TomlBlockReader.parseList(TomlBlockReader.find(tables, "publish")?.entries?.get("platforms")),
-                loader = if (fabric) "fabric" else "neoforge",
+                loader = when {
+                    fabric -> BichalSettingsPlugin.FABRIC
+                    parsed < FIRST_NEOFORGE -> FORGE
+                    else -> BichalSettingsPlugin.NEOFORGE
+                },
                 fabricLoaderVersion = if (fabric) req("fabric.loader_version") else "",
                 fabricApiVersion = if (fabric) req("fabric_api_version") else "",
             )

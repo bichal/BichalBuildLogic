@@ -15,10 +15,9 @@ import os
 import re
 import shutil
 import subprocess
-import urllib.request
 from pathlib import Path
 
-from bichal_mod import BUILD_LOGIC, COMMON_TOML, FABRIC, NEOFORGE, Mod, BichalError, java_for, read_toml, version_order
+from bichal_mod import BUILD_LOGIC, COMMON_TOML, FABRIC, NEOFORGE, Mod, BichalError, is_forge, java_for, open_url, read_toml, version_order
 
 LOCAL_FILE = Path(".bichal") / "versions"
 
@@ -28,13 +27,13 @@ def gradle_home() -> Path:
 
 
 def matrix(build_logic: Path = BUILD_LOGIC) -> list[dict]:
-    """The common TOML's version blocks, in profile order."""
+    """The common TOML's version blocks that a profile has, oldest first."""
     common = read_toml(build_logic / COMMON_TOML)
     versions = []
     for profile in common.get("stonecutter", {}).get("profiles", {}).values():
         versions += [v for v in profile.get("versions", []) if v not in versions]
     rows = []
-    for v in versions:
+    for v in sorted(versions, key=version_order):
         block = common.get(v, {})
         mc = block.get("minecraft_version", v)
         rows.append({"version": v, "minecraft": mc, "neoforge": block.get("neo_version", "?"),
@@ -42,14 +41,11 @@ def matrix(build_logic: Path = BUILD_LOGIC) -> list[dict]:
     return rows
 
 
-def neoforge_cache() -> Path:
-    """Where Gradle keeps the NeoForge versions it downloaded, one directory each."""
-    return gradle_home() / "caches" / "modules-2" / "files-2.1" / "net.neoforged" / "neoforge"
-
-
-def cached_neoforge_versions() -> list[str]:
-    root = neoforge_cache()
-    return sorted((p.name for p in root.iterdir() if p.is_dir()), key=version_order) if root.is_dir() else []
+def neoforge_cache() -> dict[str, Path]:
+    """The NeoForge versions Gradle downloaded, and Forge ones, and the directory it keeps each in."""
+    files = gradle_home() / "caches" / "modules-2" / "files-2.1"
+    found = [p for loader in ("net.minecraftforge/forge", "net.neoforged/neoforge") for p in (files / loader).glob("*/")]
+    return {p.name: p for p in sorted(found, key=lambda p: version_order(p.name))}
 
 
 # --------------------------------------------------------------------------- per mod
@@ -149,13 +145,13 @@ def human(n: int) -> str:
 
 def stale_neoforge() -> list[str]:
     used = {row["neoforge"] for row in matrix()}
-    return [v for v in cached_neoforge_versions() if v not in used]
+    return [v for v in neoforge_cache() if v not in used]
 
 
 def clean(stale: list[str], dry_run: bool) -> list[str]:
     report = []
     for v in stale:
-        path = neoforge_cache() / v
+        path = neoforge_cache()[v]
         report.append(f"{'would remove' if dry_run else 'removed'} NeoForge {v} ({human(dir_size(path))})")
         if not dry_run:
             shutil.rmtree(path, ignore_errors=True)
@@ -173,7 +169,7 @@ class Row:
 
 
 def table(mods: list[Mod]) -> list[Row]:
-    rows, downloaded = [], cached_neoforge_versions()
+    rows, downloaded = [], neoforge_cache()
     for m in matrix():
         states = {}
         for mod in mods:
@@ -193,6 +189,8 @@ def table(mods: list[Mod]) -> list[Row]:
 # --------------------------------------------------------------------------- NeoForge releases
 
 NEOFORGE_METADATA = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
+NEOFORGE_OF_FORGE_METADATA = "https://maven.neoforged.net/releases/net/neoforged/forge/maven-metadata.xml"  # 1.20.1's
+FORGE_METADATA = "https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml"
 
 
 def minecraft_of(neoforge: str) -> str:
@@ -224,18 +222,33 @@ def neoforge_releases(metadata_xml: str) -> list[Release]:
     return releases
 
 
+def newest_loaders() -> dict[str, dict[str, list[str]]]:
+    """What a player of each Minecraft version may have, for the builds of each loader: the newest NeoForge, which on
+    1.20.1 and before is Forge, and NeoForge's own on 1.20.1; and Fabric API. As bichal_game.loader_installer names them."""
+    neoforge = {r.minecraft: [r.stable or r.latest] for r in neoforge_releases(fetch(NEOFORGE_METADATA))}
+    for prefix, xml in (("", fetch(FORGE_METADATA)), ("neoforge-", fetch(NEOFORGE_OF_FORGE_METADATA))):
+        newest = {}
+        for version in sorted(re.findall(r"<version>([^<]+)</version>", xml), key=version_order):
+            minecraft = version.partition("-")[0]
+            if is_forge(minecraft):
+                newest[minecraft] = prefix + version
+        for minecraft, version in newest.items():
+            neoforge.setdefault(minecraft, []).append(version)
+    return {NEOFORGE: neoforge, FABRIC: {mc: v[-1:] for mc, v in fabric_api_releases(fetch(FABRIC_API_METADATA)).items()}}
+
+
 def fetch(url: str) -> str:
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:
+        with open_url(url) as response:
             return response.read().decode("utf-8")
     except OSError as e:
         raise BichalError(f"cannot read {url}: {e}") from e
 
 
 def neoforge_table(since: str | None = None, metadata_xml: str | None = None) -> list[str]:
-    """`bichal versions neoforge`: one line per Minecraft version from `since` (default 1.21) on."""
+    """`bichal versions neoforge`: one line per Minecraft version from `since` (default 1.20) on."""
     in_matrix = {row["minecraft"]: row["neoforge"] for row in matrix()}
-    floor = version_order(since or "1.21")
+    floor = version_order(since or "1.20")
     lines = [f"{'minecraft':10} {'builds':>6}  {'newest':22} {'newest stable':16} matrix"]
     for r in neoforge_releases(metadata_xml if metadata_xml is not None else fetch(NEOFORGE_METADATA)):
         if version_order(r.minecraft) < floor:
@@ -267,8 +280,8 @@ def fabric_api_releases(metadata_xml: str) -> dict[str, list[str]]:
 def fabric_table(since: str | None = None, api_xml: str | None = None, loader_json: str | None = None,
                  loom_xml: str | None = None) -> list[str]:
     """`bichal versions fabric`: newest Fabric API per Minecraft version from `since`
-    (default 1.21) on, plus the newest stable Fabric Loader and Loom."""
-    floor = version_order(since or "1.21")
+    (default 1.20) on, plus the newest stable Fabric Loader and Loom."""
+    floor = version_order(since or "1.20")
     api = fabric_api_releases(api_xml if api_xml is not None else fetch(FABRIC_API_METADATA))
     loaders = json.loads(loader_json if loader_json is not None else fetch(FABRIC_LOADER_META))
     stable_loader = next((l["version"] for l in loaders if l.get("stable")), loaders[0]["version"] if loaders else "-")
@@ -287,22 +300,13 @@ def fabric_table(since: str | None = None, api_xml: str | None = None, loader_js
 
 # --------------------------------------------------------------------------- what a run on real games needs
 
-NEOFORM_METADATA = "https://maven.neoforged.net/releases/net/neoforged/neoform/maven-metadata.xml"
-
-
-def targets(versions: list[str], neoform_xml: str | None = None) -> list[dict]:
+def targets(versions: list[str]) -> list[dict]:
     """The builds `versions` names, for the workflows that run real games (join-test.yml, perf-test.yml): everything
-    their tools are told about the version. `neoform`: the newest NeoForm of it, for a client without NeoForge."""
+    their tools are told about the version."""
     common = read_toml(BUILD_LOGIC / COMMON_TOML)
     known = {row["version"]: row for row in matrix()}
     unknown = [v for v in versions if v not in known]
     if unknown:
         raise BichalError(f"{unknown} are not in the version matrix {list(known)}")
-    neoforms = re.findall(r"<version>([^<]+)</version>", neoform_xml if neoform_xml is not None else fetch(NEOFORM_METADATA))
-    rows = []
-    for v in versions:
-        mine = [n for n in neoforms if n.split("-")[0] == known[v]["minecraft"]]
-        rows.append({**known[v], "neoform": mine[-1] if mine else "",
-                     "fabric_loader": common["fabric"]["loader_version"],
-                     "fabric_api": common[v].get("fabric_api_version", "")})
-    return rows
+    return [{**known[v], "fabric_loader": common["fabric"]["loader_version"],
+             "fabric_api": common[v].get("fabric_api_version", "")} for v in versions]

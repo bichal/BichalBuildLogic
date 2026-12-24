@@ -1,12 +1,11 @@
-"""`bichal compat`: checks a mod's release jar on the other Minecraft versions it
-claims (``game_versions`` in its ["<version>"] blocks), on a real NeoForge
-dedicated server of each version.
+"""`bichal compat`: checks a mod's release jars on every Minecraft version they
+claim (``game_versions`` in its ["<version>"] blocks), on a real dedicated server
+of each version and of each loader the jar is for.
 
-One jar per build version serves several Minecraft versions (e.g. the 1.21.1
-build for 1.21 - 1.21.6). Instead of trusting that, ``compat`` installs the
-NeoForge server of every claimed version, puts the built jar (and its
-dependencies' jars) in ``mods/`` and runs the mod's own check, configured in
-its TOML:
+One jar per build serves several Minecraft versions (e.g. the 1.21.1 build for
+1.21 - 1.21.6). Instead of trusting that, ``compat`` installs the server of every
+claimed version, puts the built jar (and its dependencies' jars) in ``mods/`` and
+runs the mod's own check, configured in its TOML:
 
     [compat]
     jvm_args = ["-Dvelox.parity=true"]   # what makes the mod run its check
@@ -18,7 +17,7 @@ Without `report` (a library such as Celeris, with no check of its own) the run
 is a smoke test: the server must start with the jar ("Done"), then stop cleanly.
 
 A client-only mod (`side = "client"`) is run in a real game client instead
-(bichal_game.Client), under Xvfb when there is no display. Its check must stop
+(bichal_launcher.Client), under Xvfb when there is no display. Its check must stop
 the client and write `report` in the game directory:
 
     [compat]
@@ -27,7 +26,7 @@ the client and write `report` in the game directory:
     report = "tessera-selftest.txt"
     client_options = ["onboardAccessibility:false", "narrator:0"]   # options.txt
 
-The jars' own minecraft/neoforge version ranges are widened for the run (that
+The jars' own ranges of versions of Minecraft and the loader are widened for the run (that
 claim is exactly what is being checked). A version whose jar fails to load,
 crashes, does not stop or reports FAIL must not be claimed: a report that says
 PASS does not make up for a game that then crashed or hung.
@@ -45,38 +44,39 @@ import zipfile
 from pathlib import Path
 
 import bichal_game
+import bichal_launcher
 import bichal_versions
-from bichal_mod import MOD_TOML, NEOFORGE, BichalError, Mod, java_env, java_for
+from bichal_mod import FABRIC, MOD_TOML, NEOFORGE, BichalError, Mod, java_env, java_for
 
 
-def plan(mod: Mod, releases: list[bichal_versions.Release], only: list[str] | None = None) -> list[dict]:
-    """Per build version: the other Minecraft versions it claims, each with the NeoForge server to test on."""
+def plan(mod: Mod, loaders: dict[str, dict[str, list[str]]], only: list[str] | None = None) -> list[dict]:
+    """Per build: the Minecraft versions it claims, each with the loaders to run it on (bichal_versions.newest_loaders).
+
+    `loader` is what bichal_game.install_server takes; `fabric_api`, the version of it that goes along."""
     if not mod.config.get("compat"):
         print(f"{mod.name}: no [compat] table, nothing to check")
         return []
-    newest = {r.minecraft: r.stable or r.latest for r in releases}
+    fabric_loader = mod.config.get("fabric", {}).get("loader_version", "")
     builds = []
-    for version in mod.stonecutter_versions:
-        if only and version not in only or NEOFORGE not in mod.loaders_of(version):
+    for name, version, loader in mod.builds:
+        if only and version not in only:
             continue
-        block = mod.config.get(version, {})
-        own = block.get("minecraft_version", version)
         targets = []
-        for mc in block.get("game_versions", [own]):
-            if mc == own:
-                continue
-            if mc not in newest:
-                raise BichalError(f"{mod.name} {version}: claims {mc}, which has no NeoForge release")
-            targets.append({"minecraft": mc, "neoforge": newest[mc], "java": java_for(mc)})
-        if targets:
-            builds.append({"version": version, "java": java_for(own), "targets": targets})
+        for mc in mod.config.get(version, {}).get("game_versions", [version]):
+            if mc not in loaders[loader]:
+                raise BichalError(f"{mod.name} {name}: claims {mc}, which has no {'Fabric API' if loader == FABRIC else 'NeoForge'}")
+            for found in loaders[loader][mc]:
+                on = {"loader": found, "fabric_api": ""} if loader == NEOFORGE \
+                    else {"loader": bichal_game.FABRIC + fabric_loader, "fabric_api": found}
+                targets.append({"minecraft": mc, **on, "java": java_for(mc)})
+        builds.append({"build": name, "version": version, "targets": targets})
     return builds
 
 
-def mod_jar(mod: Mod, version: str) -> Path:
-    jar = mod.root / "build" / "libs" / mod.version / f"{mod.id}-{mod.version}+{version}.jar"
+def mod_jar(mod: Mod, build: dict) -> Path:
+    jar = mod.root / "build" / "libs" / mod.version / f"{mod.id}-{mod.version}+{build['build']}.jar"
     if not jar.is_file():
-        raise BichalError(f"{jar} not built (./gradlew buildAndCollect -Pstonecutter.versions={version})")
+        raise BichalError(f"{jar} not built (./gradlew buildAndCollect -Pstonecutter.versions={build['version']})")
     return jar
 
 
@@ -114,16 +114,17 @@ def dependency_build(dep: dict, version: str, minecraft: str) -> str:
     return version
 
 
-def dependency_jars(mod: Mod, version: str, minecraft: str, work: Path) -> list[Path]:
+def dependency_jars(mod: Mod, build: dict, minecraft: str, work: Path) -> list[Path]:
     """Required mods' jars for `minecraft`: mavenLocal first (built from source), then their Maven repository."""
-    jars = []
+    jars, version = [], build["version"]
+    of_loader = build["build"].removeprefix(version)  # "-fabric", or nothing
     for dep_id, dep in mod.depends_on.items():
         artifact = dep.get("artifact")
         if not artifact:
             continue
         # {mc} is the dependency's build that claims this Minecraft version.
-        build = dependency_build(dep, version, minecraft)
-        group, name = artifact.split(":")[0], artifact.split(":")[1].replace("{mc}", build)
+        theirs = dependency_build(dep, version, minecraft) + of_loader
+        group, name = artifact.split(":")[0], artifact.split(":")[1].replace("{mc}", theirs)
         rel = Path(*group.split(".")) / name / dep["version"] / f"{name}-{dep['version']}.jar"
         local = Path.home() / ".m2" / "repository" / rel
         if local.is_file():
@@ -139,10 +140,10 @@ _DEPENDENCY = re.compile(r"(\[\[dependencies\.[^\]]+\]\])(.*?)(?=\n\[|\Z)", re.S
 
 
 def widen_ranges(mods_toml: str) -> str:
-    """Accept any Minecraft/NeoForge version: the claim under test."""
+    """Accept any version of Minecraft and the loader: the claim under test."""
     def fix(m: re.Match) -> str:
         body = m.group(2)
-        if re.search(r'modId\s*=\s*"(minecraft|neoforge)"', body):
+        if re.search(r'modId\s*=\s*"(minecraft|neoforge|forge)"', body):
             body = re.sub(r'versionRange\s*=\s*"[^"]*"', 'versionRange = "[0,)"', body)
         return m.group(1) + body
     return _DEPENDENCY.sub(fix, mods_toml)
@@ -152,15 +153,19 @@ def copy_widened(jar: Path, target: Path) -> None:
     with zipfile.ZipFile(jar) as src, zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
         for info in src.infolist():
             data = src.read(info.filename)
-            if info.filename == "META-INF/neoforge.mods.toml":
+            if info.filename in ("META-INF/neoforge.mods.toml", "META-INF/mods.toml"):
                 data = widen_ranges(data.decode("utf-8")).encode("utf-8")
+            elif info.filename == "fabric.mod.json":
+                metadata = json.loads(data)
+                metadata["depends"]["minecraft"] = "*"
+                data = json.dumps(metadata).encode("utf-8")
             out.writestr(info, data)
 
 
-def put_jars(mod: Mod, version: str, minecraft: str, work: Path, mods: Path) -> None:
+def put_jars(mod: Mod, build: dict, minecraft: str, work: Path, mods: Path) -> None:
     """The mod's jar and its dependencies' in `mods`, accepting any Minecraft version."""
     mods.mkdir(parents=True, exist_ok=True)
-    for jar in [mod_jar(mod, version), *dependency_jars(mod, version, minecraft, work)]:
+    for jar in [mod_jar(mod, build), *dependency_jars(mod, build, minecraft, work)]:
         copy_widened(jar, mods / jar.name)
 
 
@@ -179,19 +184,18 @@ def verdict(report: Path, what: str, exit_code: int | None, game: Path, log: Pat
     return True, lines
 
 
-def run(mod: Mod, version: str, target: dict, work: Path) -> tuple[bool, list[str]]:
+def run(mod: Mod, build: dict, target: dict, work: Path) -> tuple[bool, list[str]]:
     """Runs the mod's check on `target`, in `work`; (passed, report lines)."""
     cfg = mod.config["compat"]
     if cfg.get("side") == "client":
-        return run_client(mod, version, target, work)
-    mc = target["minecraft"]
-    server = work / f"server-{mc}"
+        return run_client(mod, build, target, work)
+    mc, loader = target["minecraft"], target["loader"]
+    server = work / f"server-{mc}-{loader}"
     shutil.rmtree(server, ignore_errors=True)
     env = java_env(target["java"])
-    command = bichal_game.install_neoforge_server(server, target["neoforge"], env, work, heap="3G")
-    bichal_game.add_jvm_args(server, *cfg.get("jvm_args", []))
+    command = bichal_game.install_server(server, mc, loader, target["fabric_api"], target["java"], work, cfg.get("jvm_args", []))
     bichal_game.write_server_files(server, cfg.get("server_properties", []))
-    put_jars(mod, version, mc, work, server / "mods")
+    put_jars(mod, build, mc, work, server / "mods")
 
     timeout = 60 * int(cfg.get("timeout_minutes", 15))
     if not cfg.get("report"):
@@ -201,19 +205,21 @@ def run(mod: Mod, version: str, target: dict, work: Path) -> tuple[bool, list[st
     return verdict(server / cfg["report"], "server", code, server, log)
 
 
-def run_client(mod: Mod, version: str, target: dict, work: Path) -> tuple[bool, list[str]]:
+def run_client(mod: Mod, build: dict, target: dict, work: Path) -> tuple[bool, list[str]]:
     """The mod's check in a game client of `target`."""
     cfg = mod.config["compat"]
     if not cfg.get("report"):
         raise BichalError(f"{mod.name}: a client compat run needs [compat] report")
-    mc = target["minecraft"]
-    root = work / f"client-{mc}"
+    mc, loader = target["minecraft"], target["loader"]
+    root = work / f"client-{mc}-{loader}"
     shutil.rmtree(root, ignore_errors=True)
-    client = bichal_game.Client.neoforge(root, target["neoforge"], target["java"], cfg.get("client_options", []),
-                                         jvm_args=cfg.get("jvm_args", []))
-    put_jars(mod, version, mc, work, client.game / "mods")
+    client = bichal_launcher.Client.of(root, work, mc, loader, target["java"], cfg.get("client_options", []),
+                                       jvm_args=cfg.get("jvm_args", []))
+    if target["fabric_api"]:
+        bichal_game.put_mods(client.game / "mods", [bichal_game.fabric_api_jar(target["fabric_api"], work)])
+    put_jars(mod, build, mc, work, client.game / "mods")
     log = client.game / "client-console.log"
-    code = bichal_game.run_logged(client.command(), root, client.env(), log, 60 * int(cfg.get("timeout_minutes", 20)))
+    code = bichal_game.run_logged(client.command(), client.game, client.env(), log, 60 * int(cfg.get("timeout_minutes", 20)))
     passed, lines = verdict(client.game / cfg["report"], "client", code, client.game, log)
     return passed, lines if passed else [*lines, *mod_log_lines(mod, log)]
 
@@ -253,11 +259,11 @@ def run_all(mod: Mod, build: dict, work: Path) -> tuple[bool, list[str]]:
     ok, summary = True, []
     for target in build["targets"]:
         try:
-            passed, lines = run(mod, build["version"], target, work)
+            passed, lines = run(mod, build, target, work)
         except BichalError as e:  # reported as this version's failure: the others still run
             passed, lines = False, [f"error: {e}"]
         ok &= passed
-        head = f"{mod.name} {build['version']} jar on Minecraft {target['minecraft']} (NeoForge {target['neoforge']}): " \
+        head = f"{mod.name} {build['build']} jar on Minecraft {target['minecraft']} ({target['loader']}): " \
                + ("PASS" if passed else "FAIL")
         shown = lines[:70]
         summary += [head, *(f"    {line}" for line in shown)]
@@ -266,5 +272,4 @@ def run_all(mod: Mod, build: dict, work: Path) -> tuple[bool, list[str]]:
 
 
 def plan_json(mod: Mod, only: list[str] | None = None) -> str:
-    releases = bichal_versions.neoforge_releases(bichal_versions.fetch(bichal_versions.NEOFORGE_METADATA))
-    return json.dumps(plan(mod, releases, only))
+    return json.dumps(plan(mod, bichal_versions.newest_loaders(), only))

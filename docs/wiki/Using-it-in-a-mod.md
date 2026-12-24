@@ -25,6 +25,7 @@ exception: they merge key by key.
 |---|---|
 | `bichal.mod` | a mod for several loaders: each project gets the plugin of its loader |
 | `bichal.neoforge-mod` | a NeoForge project (ModDevGradle) |
+| `bichal.forge-mod` | the same for [Minecraft 1.20.1](Minecraft-versions.md#120x), which is Forge |
 | `bichal.fabric-mod` | a Fabric project (Loom) |
 | `bichal.neoforge-mod-example` | an example mod in the folder `example`, built against the mod itself for `vcs_version`. Its `neoforge.mods.toml` is filled in with the mod's values too |
 
@@ -37,15 +38,13 @@ A `build.gradle.kts` starts like this:
 ```kotlin
 import net.bichal.gradle.BichalModExtension
 import net.bichal.gradle.gameRuns
-import net.neoforged.moddevgradle.dsl.NeoForgeExtension
+import net.neoforged.moddevgradle.dsl.ModDevExtension
 
 plugins { id("bichal.mod") }
 
 val modProps = extensions.getByType(BichalModExtension::class.java).props   // the merged TOML
 
-pluginManager.withPlugin("net.neoforged.moddev") {
-    configure<NeoForgeExtension> { gameRuns(project) }   // runClient and runServer
-}
+extensions.findByType<ModDevExtension>()?.gameRuns(project)   // runClient and runServer
 ```
 
 `gameRuns` gives them, and any other run of the mod, the directory `versions/<version>/run`. Call it before the mod
@@ -63,10 +62,10 @@ registers its own runs.
 | `[legal.third_party]` | [third-party code in the jar](Shared-files-and-licenses.md#licenses) |
 | `[publish]` | [projects on each site, sides, dependencies](Publishing.md#configuration) |
 | `[ci]` | `gradle_tasks` instead of `build buildAndCollect`; `display = true` when they open a game |
-| `[compat]` | [the check on the other versions it claims](Checks-on-real-games.md) |
+| `[compat]` | [the check on the versions it claims](Checks-on-real-games.md) |
 
 `neoforge.mods.toml` and `fabric.mod.json` are expanded with it: `${mod_<key>}` for every `[mod]` key, `${mod_license}`,
-the version ranges, and `${<dependency>_version_range}`. In a mixin configuration there is only `${java}`, for its
+the version ranges, `${<dependency>_version_range}`, and `${java_version}`, the one the build needs. In a mixin configuration there is only `${java}`, for its
 `compatibilityLevel`.
 
 `icon` (square) and `banner` (wide) are paths in the repository, such as `docs/media/logo.png`. They are packed as
@@ -82,7 +81,7 @@ loaders = ["neoforge", "fabric"]
 
 gives every Minecraft version a second project, `<version>-fabric`. Sources choose with the `fabric` and `neoforge`
 constants of Stonecutter (`//? if fabric {`, `//? if fabric && >=26.1 {`), and each jar leaves out the metadata of the
-other loader. Everything uses Mojang's names. Minecraft 1.21.x is obfuscated, so Loom remaps that jar; 26.x is not.
+other loader. Everything uses Mojang's names. Minecraft 1.x is obfuscated, so Loom remaps that jar; 26.x is not.
 
 - `[fabric] loader_version` and the `fabric_api_version` of each version are in the common TOML.
 - `[stonecutter] fabric_only = ["<version>"]` names the versions NeoForge never released.
@@ -123,7 +122,8 @@ downloaded until the player presses the button. The code is generated in `<[mod]
 rest:
 
 1. For the loader, the dependency becomes optional: an error of its own would stop the game before any code of the mod
-   runs. In `neoforge.mods.toml`, `type = "optional"` and no `versionRange`. In `fabric.mod.json`, under `recommends` and
+   runs. In `neoforge.mods.toml`, `type = "optional"` and `versionRange = "[0,)"`: Forge takes none at all for one that
+   nothing is in. In `fabric.mod.json`, under `recommends` and
    not `depends`. Under `[publish.dependencies.<id>]` it is still `required`, so launchers install it by themselves.
 2. The entry point of the client starts with
 
@@ -155,7 +155,8 @@ enable_preview = true
 add_to_runtime = true       # its runs get the flags too
 ```
 
-It compiles against the mod and is packed in the same jar. Where the API changed between JDKs, a source keeps both
+It compiles against the mod and is packed in the same jar. `min_java = 21` leaves it out of the builds for an older
+Java. Where the API changed between JDKs, a source keeps both
 versions in a `//? >=25 {` block, whose condition is the version of the JDK. `-Pbichal.jvmModule.vector.enabled=false` leaves the flags out of one
 run, to try what happens without them.
 

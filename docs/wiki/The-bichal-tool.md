@@ -16,7 +16,7 @@ it is the current directory.
 | `bichal release MOD --push` | checks the changelog, the tree and the shared files, then pushes the tag `v<version>`, which CI [publishes](Publishing.md). `--beta` or `--alpha`: the next [beta or alpha](Publishing.md#alphas-and-betas) of that version |
 | `bichal publish ...` | [the publisher](Publishing.md#trying-it-without-publishing) |
 | `bichal wiki MOD --to DIR` | writes `docs/wiki` into a checkout of its GitHub wiki; without `--to`, checks its links |
-| `bichal compat plan\|run` | [the versions a jar claims](Checks-on-real-games.md#other-versions-a-jar-claims), on the real thing |
+| `bichal compat plan\|run` | [the versions a jar claims](Checks-on-real-games.md#the-versions-a-jar-claims), on the real thing |
 | `bichal secrets` | copies the tokens of `.env` to GitHub (`--org`, `--dry-run`) |
 | `bichal token-check` | can the sync tokens read, push and tag every mod that uses them? Changes nothing |
 | `bichal doctor` | checks Python, git, gh, java, the tokens and the checkouts |

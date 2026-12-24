@@ -29,7 +29,7 @@
   bichal versions status|clean     local cache size; remove NeoForge versions no mod uses
   bichal versions neoforge [1.21]  NeoForge builds published per Minecraft version (to bump the matrix)
   bichal versions fabric [1.21]    Fabric API per Minecraft version, newest Fabric Loader and Loom
-  bichal compat plan|run           check a built jar on the other Minecraft versions it claims
+  bichal compat plan|run           check a built jar on the Minecraft versions it claims
   bichal ci plan|targets|tag-version|verify-natives|verify-jars ...
                                    used by the workflows in .github/workflows
 
@@ -384,7 +384,7 @@ def cmd_versions(args) -> int:
         for name in ("neoformruntime", "modules-2"):
             path = home / name
             print(f"{path}: {pv.human(pv.dir_size(path)) if path.is_dir() else 'absent'}")
-        cached = pv.cached_neoforge_versions()
+        cached = pv.neoforge_cache()
         print(f"NeoForge versions downloaded: {', '.join(cached) or 'none'}")
         stale = pv.stale_neoforge()
         if action == "status":
@@ -512,12 +512,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("versions", help="Minecraft versions and their local cache")
     s.add_argument("action", nargs="?", default="list",
                    choices=["list", "use", "all", "prefetch", "status", "clean", "neoforge", "fabric"])
-    s.add_argument("values", nargs="*", help="versions (use, prefetch; neoforge: oldest Minecraft to list, default 1.21)")
+    s.add_argument("values", nargs="*", help="versions (use, prefetch; neoforge: oldest Minecraft to list, default 1.20)")
     s.add_argument("--mod", action="append", help="mod path or key (repeatable; default every local checkout)")
     s.add_argument("--no-switch", action="store_true", help="use: keep Stonecutter's active version")
     s.add_argument("--keep-active", action="store_true", help="all: do not reset Stonecutter's active version")
     s.add_argument("--yes", action="store_true", help="clean: really remove")
-    s = sub.add_parser("compat", help="run a built jar on the other Minecraft versions it claims (game_versions)")
+    s = sub.add_parser("compat", help="run a built jar on the Minecraft versions it claims (game_versions)")
     s.add_argument("compat_command", choices=["plan", "run"])
     s.add_argument("--mod", default=".")
     s.add_argument("--versions", default="", help="plan: only these build versions")

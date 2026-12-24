@@ -11,7 +11,7 @@ import java.io.File
 class JvmModulePreprocessorTest {
 
     private fun process(source: String, java: Int): String =
-        JvmModulePreprocessor.process(source.trimIndent(), java).trimEnd('\n')
+        JvmModulePreprocessor.process(source.trimIndent(), java.toString()).trimEnd('\n')
 
     @Test
     fun `chooses a branch by JDK and uncomments it`() {
@@ -86,5 +86,17 @@ class JvmModulePreprocessorTest {
         File(sources, "A.java").delete()
         JvmModulePreprocessor.processDirectory(sources, output, 21)
         assertFalse(File(output, "A.java").exists())
+    }
+
+    @Test
+    fun `versions of Minecraft are compared number by number`() {
+        fun has(condition: String, version: String) =
+            "yes" in JvmModulePreprocessor.process("//? $condition {\nyes\n//?}", version)
+        for ((condition, version) in listOf("<1.20.2" to "1.20.1", ">=1.20.5" to "1.21", ">=1.20.5" to "26.1", "==1.21" to "1.21.0", "<1.21.10" to "1.21.9", ">=1.20.2 <1.20.5" to "1.20.4")) {
+            assertTrue(has(condition, version), "$version $condition")
+        }
+        assertFalse(has("<1.20.2", "1.20.2"))
+        assertFalse(has(">=1.21.10", "1.21.1"))
+        assertFalse(has(">=1.20.2 <1.20.5", "1.20.1") || has(">=1.20.2 <1.20.5", "1.20.6"))
     }
 }

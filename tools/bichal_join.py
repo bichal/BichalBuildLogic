@@ -14,7 +14,7 @@ scenarios.json is a list of
      "client_loader": "neoforge" | "fabric" | "vanilla", "client": ["b.jar", ...], "client_log": ["..."]}
 
 "vanilla" is Minecraft and nothing else, without mods: Mojang's own server jar, and a
-client of --neoform. "fabric" is Fabric Loader (--fabric-loader) with Fabric API
+client of it. "fabric" is Fabric Loader (--fabric-loader) with Fabric API
 (--fabric-api) added to the scenario's jars. "server_log" and "client_log" are strings
 that log must have (e.g. a mod's startup line), or the scenario fails.
 
@@ -34,14 +34,13 @@ import time
 from pathlib import Path
 
 import bichal_game
-from bichal_game import Client, Server
+from bichal_game import Server
+from bichal_launcher import Client
 from bichal_mod import BichalError, java_env
 
 PORT = 25565
 JOINED = re.compile(r"joined the game|logged in with entity id")
 REFUSED = re.compile(r"lost connection|Disconnecting|disconnect|negotiation|incompatible", re.I)
-CLIENT_FATAL = ("Failed to start FML", bichal_game.CRASH_REPORT, "ModLoadingException",
-                "Incompatible mods found", "Mod resolution failed")
 SERVER_PROPERTIES = [
     "online-mode=false", "enforce-secure-profile=false", f"server-port={PORT}",
     "level-type=minecraft\\:flat", "spawn-npcs=false", "spawn-animals=false", "spawn-monsters=false",
@@ -50,7 +49,7 @@ SERVER_PROPERTIES = [
 CLIENT_OPTIONS = ["onboardAccessibility:false", "narrator:0", "pauseOnLostFocus:false"]
 
 
-def suite(version: str, checkouts: Path, neoform: str, fabric_api: str, work: Path) -> list[dict]:
+def suite(version: str, checkouts: Path, fabric_api: str, work: Path) -> list[dict]:
     """What has to hold between our mods and everybody else's games, with the jars the `celeris`, `velox` and
     `tessera` checkouts in `checkouts` built for `version`.
 
@@ -77,14 +76,10 @@ def suite(version: str, checkouts: Path, neoform: str, fabric_api: str, work: Pa
         {"name": "control: server without mods, Celeris 0.2.0 client", "client": [old], "expect": "refused"},
         {"name": "control: vanilla server, Celeris 0.2.0 client", "server_loader": "vanilla", "client": [old],
          "expect": "refused"},
+        {"name": "Velox server, vanilla client", "server": [celeris, velox], "client_loader": "vanilla", "expect": "join"},
+        {"name": "control: Celeris 0.2.0 server, vanilla client", "server": [old], "client_loader": "vanilla",
+         "expect": "refused"},
     ]
-    if neoform:
-        scenarios += [
-            {"name": "Velox server, vanilla client", "server": [celeris, velox], "client_loader": "vanilla",
-             "expect": "join"},
-            {"name": "control: Celeris 0.2.0 server, vanilla client", "server": [old], "client_loader": "vanilla",
-             "expect": "refused"},
-        ]
     if fabric_api:
         fabric, started = jar("celeris", f"{version}-fabric"), ["Celeris engine working"]
         on_server = {"server_loader": "fabric", "server": [fabric], "server_log": started}
@@ -92,10 +87,8 @@ def suite(version: str, checkouts: Path, neoform: str, fabric_api: str, work: Pa
         scenarios += [
             {"name": "Fabric server with Celeris, Fabric client with Celeris", **on_server, **on_client, "expect": "join"},
             {"name": "Velox server, Fabric client with Celeris", "server": [celeris, velox], **on_client, "expect": "join"},
+            {"name": "Fabric server with Celeris, vanilla client", **on_server, "client_loader": "vanilla", "expect": "join"},
         ]
-        if neoform:
-            scenarios.append({"name": "Fabric server with Celeris, vanilla client", **on_server,
-                              "client_loader": "vanilla", "expect": "join"})
     return scenarios
 
 
@@ -117,7 +110,7 @@ def make_server(s: dict, args, root: Path, work: Path) -> Server:
 
 
 def make_client(s: dict, args, work: Path) -> Client:
-    """The client of a scenario. One project per loader: it is set up once and joins again with other mods."""
+    """The client of a scenario. One per loader, which joins again with other mods."""
     loader, jars = s.get("client_loader", "neoforge"), s.get("client", [])
     root, java = work / f"client-{loader}", args.java
     start = {"options": CLIENT_OPTIONS, "jvm_args": ["-Xmx2G"],
@@ -125,14 +118,12 @@ def make_client(s: dict, args, work: Path) -> Client:
     if loader == "vanilla":
         if jars:
             raise BichalError("a vanilla client takes no mods")
-        if not args.neoform:
-            raise BichalError("a vanilla client needs --neoform")
-        client = Client.neoforge(root, args.neoform, java, vanilla=True, **start)
+        client = Client.vanilla(root, work, args.minecraft, java, **start)
     elif loader == "fabric":
-        client = Client.fabric(root, args.minecraft, args.fabric_loader, java, **start)
+        client = Client.fabric(root, work, args.minecraft, args.fabric_loader, java, **start)
         jars = [*jars, bichal_game.fabric_api_jar(args.fabric_api, work)]
     else:
-        client = Client.neoforge(root, args.neoforge, java, **start)
+        client = Client.neoforge(root, work, args.neoforge, java, **start)
     bichal_game.put_mods(client.game / "mods", jars)
     shutil.rmtree(client.game / "logs", ignore_errors=True)
     return client
@@ -149,7 +140,7 @@ def join(server: Server, client: Client, log: Path, timeout: float) -> tuple[str
     """Starts `client` against a running `server` and watches the server's log: the outcome and why."""
     seen = len(server.lines)  # only what happens once the client is on its way
     with log.open("w", encoding="utf-8") as console:
-        game = subprocess.Popen(client.command(), cwd=client.root, env=client.env(), stdout=console,
+        game = subprocess.Popen(client.command(), cwd=client.game, env=client.env(), stdout=console,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
             deadline = time.monotonic() + timeout
@@ -160,7 +151,7 @@ def join(server: Server, client: Client, log: Path, timeout: float) -> tuple[str
                 for line in lines:
                     if outcome := outcome_of(line):
                         return outcome, [] if outcome == "join" else ["server: " + line.split("]: ", 1)[-1]]
-                if any(marker in bichal_game.read_log(log) for marker in CLIENT_FATAL):
+                if any(marker in bichal_game.read_log(log) for marker in bichal_game.CLIENT_FATAL):
                     return "client failed to start", []
                 if gone:
                     return "client exited", []
@@ -206,7 +197,6 @@ def server_arguments(doc: str) -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     p = server_arguments(__doc__)
-    p.add_argument("--neoform", default="", help="NeoForm version for vanilla clients")
     p.add_argument("--fabric-loader", default="", help="Fabric Loader version for Fabric scenarios")
     p.add_argument("--fabric-api", default="", help="Fabric API version for Fabric scenarios")
     what = p.add_mutually_exclusive_group(required=True)
@@ -218,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     scenarios = json.loads(args.scenarios.read_text(encoding="utf-8")) if args.scenarios else \
-        suite(args.suite, args.checkouts, args.neoform, args.fabric_api, work)
+        suite(args.suite, args.checkouts, args.fabric_api, work)
     ok, summary = True, [f"## Join test: Minecraft {args.minecraft} (NeoForge {args.neoforge})", ""]
     for s in scenarios:
         try:

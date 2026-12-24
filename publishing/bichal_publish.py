@@ -46,7 +46,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 
 import bichal_release  # noqa: E402
-from bichal_mod import BUILD_LOGIC, FABRIC, NEOFORGE, BichalError, Mod, java_for, load_dotenv, load_mod, version_order  # noqa: E402
+from bichal_mod import BUILD_LOGIC, FABRIC, NEOFORGE, BichalError, Mod, is_forge, java_for, load_dotenv, load_mod, version_order  # noqa: E402
 
 MODRINTH_API = "https://api.modrinth.com/v2"
 CURSEFORGE_API = "https://minecraft.curseforge.com/api"
@@ -68,11 +68,14 @@ class PublishError(BichalError):
 # --------------------------------------------------------------------------- config
 
 
-# Per loader: display name, CurseForge loader tag, and the dependencies every
-# file of that loader has on top of [publish.dependencies] (Fabric API).
+# Per loader: display name, the loaders a file of it is for on Modrinth and on CurseForge, and the
+# dependencies it has on top of [publish.dependencies] (Fabric API). Forge: the NeoForge build of
+# Minecraft 1.20.1 or older, which runs on both.
+FORGE = "forge"
 LOADERS = {
-    NEOFORGE: {"name": "NeoForge", "curseforge": "NeoForge", "modrinth_deps": [], "curseforge_deps": []},
-    FABRIC: {"name": "Fabric", "curseforge": "Fabric",
+    NEOFORGE: {"name": "NeoForge", "modrinth": [NEOFORGE], "curseforge": ["NeoForge"], "modrinth_deps": [], "curseforge_deps": []},
+    FORGE: {"name": "Forge", "modrinth": [FORGE, NEOFORGE], "curseforge": ["Forge", "NeoForge"], "modrinth_deps": [], "curseforge_deps": []},
+    FABRIC: {"name": "Fabric", "modrinth": [FABRIC], "curseforge": ["Fabric"],
                "modrinth_deps": [{"project_id": "P7dR8mSH", "dependency_type": "required"}],
                "curseforge_deps": [{"slug": "fabric-api", "type": "requiredDependency"}]},
 }
@@ -179,6 +182,8 @@ def load_config(root: Path) -> ModConfig:
             raise PublishError(f'["{version}"] minecraft_version_range starts at {lower}, after game_versions, at {gv[0]}')
         if minecraft not in gv:
             raise PublishError(f'["{version}"] builds against {minecraft}, which is not in game_versions {gv}')
+        if loader == NEOFORGE and is_forge(minecraft):
+            loader = FORGE
         builds.append(Build(name, gv, int(block.get("java", java_for(minecraft))), loader))
     if not builds:
         raise PublishError("[stonecutter] versions is empty")
@@ -413,7 +418,7 @@ def build_plan(cfg: ModConfig, dist: Path, tag: str | None) -> dict:
         number = f"{cfg.version}-{label}"
         if several_loaders:  # e.g. "0.2.3 1.21.1 Fabric" / "0.2.3-1.21.1-fabric"
             display += f" {loader['name']}"
-            if build.loader != NEOFORGE:  # NeoForge keeps the numbers published before Fabric
+            if build.loader == FABRIC:  # the others keep the numbers from before there was Fabric
                 number += f"-{build.loader}"
         universal = build_jars.get("universal")
         entry = {
@@ -665,7 +670,7 @@ def publish_modrinth(plan: dict, dry: bool, log, out: Path) -> None:
             if (old.get("featured") and old["version_number"] not in released
                     and (not already or old["date_published"] < already["date_published"])
                     and set(old["game_versions"]) <= set(f["game_versions"])
-                    and set(old.get("loaders", [])) <= {f["loader"]}):
+                    and set(old.get("loaders", [])) <= set(LOADERS[f["loader"]]["modrinth"])):
                 log(f"modrinth: unfeature {old['version_number']}")
                 http_json("PATCH", f"{MODRINTH_API}/version/{old['id']}", token, {"featured": False})
                 old["featured"] = False
@@ -680,7 +685,7 @@ def modrinth_payload(plan: dict, f: dict) -> dict:
         "dependencies": plan["modrinth"]["dependencies"] + LOADERS[f["loader"]]["modrinth_deps"],
         "game_versions": f["game_versions"],
         "version_type": plan["mod"]["release_type"],
-        "loaders": [f["loader"]],
+        "loaders": LOADERS[f["loader"]]["modrinth"],
         "featured": plan["mod"]["release_type"] == bichal_release.RELEASE,
         "file_parts": ["file"],
         "primary_file": "file",
@@ -828,7 +833,7 @@ def preview_html(plan: dict, modrinth_md: str, cf_html: str) -> str:
             "<tr>"
             f"<td><b>{html.escape(f['display_name'])}</b><br><code>{html.escape(f['version_number'])}</code></td>"
             f"<td>{html.escape(Path(f['universal']).name) if f['universal'] else '<i>not built</i>'}</td>"
-            f"<td>{html.escape(', '.join(f['game_versions']))}<br>loader: {f['loader']}<br>"
+            f"<td>{html.escape(', '.join(f['game_versions']))}<br>loader: {', '.join(loader['modrinth'])}<br>"
             f"deps: {html.escape(json.dumps(plan['modrinth']['dependencies'] + loader['modrinth_deps']))}</td>"
             f"<td>{html.escape(', '.join(cf_tags))}<br>relations: {html.escape(json.dumps(plan['curseforge']['relations'] + loader['curseforge_deps']))}</td>"
             f"<td>{'<br>'.join(html.escape(Path(p).name) for p in github_assets({'files': [f]})) or '<i>none</i>'}</td>"
@@ -907,6 +912,9 @@ def main(argv: list[str] | None = None) -> int:
         (out / "preview.html").write_text(preview_html(plan, modrinth_md, cf_html), encoding="utf-8")
         if args.command in ("plan", "preview"):
             print(f"wrote {out / 'plan.json'} and {out / 'preview.html'}")
+            return 0
+        if args.command == "curseforge":
+            paste_curseforge(cfg, out / "curseforge.html", log)
             return 0
 
         errors = check_plan(plan, [] if args.offline else targets)

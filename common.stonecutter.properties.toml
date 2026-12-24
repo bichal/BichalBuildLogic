@@ -31,14 +31,43 @@ loader_version = "0.19.5"
 # game_versions (the versions its jar is published for). It may also override
 # any key here, which costs an extra NeoForge download.
 #
+#   1.20.1  : Java 17, Forge 47 (NeoForge's own 1.20.1 runs the same mods; the packages are still Forge's)
+#   1.20.4  : Java 17, NeoForge 20.4
+#   1.20.6  : Java 21, NeoForge 20.6 (the first with item components, payload codecs and neoforge.mods.toml)
 #   1.21.1  : Java 21, NeoForge 21.1 (1.21 - 1.21.1, older rendering/payload APIs)
 #   1.21.10 : Java 21, NeoForge 21.10
 #   1.21.11 : Java 21, NeoForge 21.11 (ResourceLocation renamed to Identifier)
 #   26.1    : Java 25, NeoForge 26.1 (unobfuscated game jar, no Parchment)
 #
+# neo_version: the NeoForge it builds against, and up to 1.20.1 the Forge.
+# loader_version_range: of FML, where it is not [neoforge]'s.
 # fabric_api_version: the Fabric API the version's "-fabric" node builds against.
 # modmenu_version: the Mod Menu whose API a mod with [mod] mod_menu = true compiles
 # against (https://github.com/TerraformersMC/ModMenu/releases, one per Minecraft version).
+
+["1.20.1"]
+minecraft_version = "1.20.1"
+neo_version = "1.20.1-47.4.10"
+loader_version_range = "[46,)"
+parchment_mappings_version = "2023.09.03"
+fabric_api_version = "0.92.13+1.20.1"
+modmenu_version = "7.2.2"
+
+["1.20.4"]
+minecraft_version = "1.20.4"
+neo_version = "20.4.253"
+loader_version_range = "[1,)"
+parchment_mappings_version = "2024.04.14"
+fabric_api_version = "0.97.3+1.20.4"
+modmenu_version = "9.2.0"
+
+["1.20.6"]
+minecraft_version = "1.20.6"
+neo_version = "20.6.144"
+loader_version_range = "[3,)"
+parchment_mappings_version = "2024.06.16"
+fabric_api_version = "0.100.8+1.20.6"
+modmenu_version = "10.0.0"
 
 ["1.21.1"]
 minecraft_version = "1.21.1"
@@ -83,3 +112,50 @@ modmenu_version = "18.0.2"
 
 [stonecutter.profiles.bichal]
 versions = ["1.21.1", "1.21.10", "1.21.11", "26.1"]
+
+# "bichal" and the 1.20 family.
+[stonecutter.profiles.bichal_1_20]
+versions = ["1.20.1", "1.20.4", "1.20.6", "1.21.1", "1.21.10", "1.21.11", "26.1"]
+
+# What NeoForge renamed when it left Forge, for every mod: the sources have NeoForge's names, and 1.20.1 is built with Forge's.
+[stonecutter.replace.forge_event_bus]
+since = "1.20.2"
+from = "MinecraftForge.EVENT_BUS"
+to = "NeoForge.EVENT_BUS"
+[stonecutter.replace.forge_event_bus_import]
+since = "1.20.2"
+from = "net.minecraftforge.common.MinecraftForge;"
+to = "net.neoforged.neoforge.common.NeoForge;"
+[stonecutter.replace.forge_config_spec]
+since = "1.20.2"
+from = "ForgeConfigSpec"
+to = "ModConfigSpec"
+[stonecutter.replace.forge_packages_api]
+since = "1.20.2"
+from = "net.minecraftforge.api."
+to = "net.neoforged.api."
+[stonecutter.replace.forge_packages_bus]
+since = "1.20.2"
+from = "net.minecraftforge.eventbus."
+to = "net.neoforged.bus."
+[stonecutter.replace.forge_packages_fml]
+since = "1.20.2"
+from = "net.minecraftforge.fml."
+to = "net.neoforged.fml."
+[stonecutter.replace.forge_packages_client]
+since = "1.20.2"
+from = "net.minecraftforge.client."
+to = "net.neoforged.neoforge.client."
+[stonecutter.replace.forge_packages_common]
+since = "1.20.2"
+from = "net.minecraftforge.common."
+to = "net.neoforged.neoforge.common."
+[stonecutter.replace.forge_packages_data]
+since = "1.20.2"
+from = "net.minecraftforge.data."
+to = "net.neoforged.neoforge.data."
+
+[stonecutter.replace.resource_location]
+since = "1.21"
+from = "new ResourceLocation("
+to = "ResourceLocation.fromNamespaceAndPath("

@@ -46,7 +46,8 @@ import java.io.File
  */
 object JvmModulePreprocessor {
 
-    private val CONDITION = Regex("""^\s*//\?\s*(>=|<=|>|<|==)\s*(\d+)\s*\{\s*""")
+    private const val COMPARISON = """(>=|<=|>|<|==)\s*(\d+(?:\.\d+)*)"""
+    private val CONDITION = Regex("""^\s*//\?\s*($COMPARISON(?:\s+$COMPARISON)*)\s*\{\s*""")
     // The else-line's own shape decides long form vs. short form: a
     // trailing "{" means long form (explicit "//?}" closes it later); no
     // trailing "{" means short form (exactly the next line is the branch).
@@ -58,10 +59,10 @@ object JvmModulePreprocessor {
     private val SLASH_SLASH_PREFIX = Regex("""^(\s*)//(.*)$""")
 
     /**
-     * Preprocesses [source] for [javaMajor], returning the transformed text.
-     * Lines outside any `//? <op><digits> {` block pass through unchanged.
+     * Preprocesses [source] for [version], a JDK's (`21`) or, in the sources of [RequiredMods], Minecraft's
+     * (`1.20.4`), returning the transformed text. Lines outside any `//? <op><version> {` block pass through unchanged.
      */
-    fun process(source: String, javaMajor: Int): String {
+    fun process(source: String, version: String): String {
         val lines = source.lines()
         val out = StringBuilder()
         var i = 0
@@ -75,15 +76,18 @@ object JvmModulePreprocessor {
                 continue
             }
 
-            val (op, digits) = match.destructured
-            val threshold = digits.toInt()
-            val conditionTrue = when (op) {
-                ">=" -> javaMajor >= threshold
-                "<=" -> javaMajor <= threshold
-                ">" -> javaMajor > threshold
-                "<" -> javaMajor < threshold
-                "==" -> javaMajor == threshold
-                else -> error("Unreachable operator '$op'")
+            // Several comparisons have to hold all of them, as in Stonecutter.
+            val conditionTrue = Regex(COMPARISON).findAll(match.groupValues[1]).all { comparison ->
+                val (op, threshold) = comparison.destructured
+                val order = compare(version, threshold)
+                when (op) {
+                    ">=" -> order >= 0
+                    "<=" -> order <= 0
+                    ">" -> order > 0
+                    "<" -> order < 0
+                    "==" -> order == 0
+                    else -> error("Unreachable operator '$op'")
+                }
             }
 
             // Collect the "true" branch body up to the else-line (either
@@ -131,6 +135,12 @@ object JvmModulePreprocessor {
         }
 
         return out.toString()
+    }
+
+    /** Number by number; one that is not there is 0. */
+    private fun compare(one: String, other: String): Int {
+        val (a, b) = listOf(one, other).map { version -> version.split('.').map(String::toInt) }
+        return (0 until maxOf(a.size, b.size)).map { a.getOrElse(it) { 0 }.compareTo(b.getOrElse(it) { 0 }) }.firstOrNull { it != 0 } ?: 0
     }
 
     /**
@@ -189,7 +199,7 @@ object JvmModulePreprocessor {
             val target = File(outDir, relative.path)
             target.parentFile.mkdirs()
             if (file.extension == "java") {
-                target.writeText(process(file.readText(), javaMajor))
+                target.writeText(process(file.readText(), javaMajor.toString()))
             } else {
                 file.copyTo(target, overwrite = true)
             }

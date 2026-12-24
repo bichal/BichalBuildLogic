@@ -1,14 +1,17 @@
 """Offline tests for what runs real games, with shell scripts in the games' place."""
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
 import bichal_compat
 import bichal_game
 import bichal_join
+import bichal_launcher
 import bichal_mspt
-from bichal_game import Client, Server
-from bichal_mod import BUILD_LOGIC
+from bichal_game import Server
+from bichal_mod import BichalError
 
 DONE = """echo '[12:00:00] [Server thread/INFO]: Done (1.2s)! For help, type "help"'"""
 
@@ -55,28 +58,93 @@ class Servers(GameTest):
         self.assertEqual(bichal_game.run_logged(["bash", "-c", "exit 4"], self.root, {}, log, 20), 4)
 
 
-class Clients(GameTest):
-    def test_project(self):
-        client = Client.neoforge(self.root / "a", "21.0.167", 21, ["narrator:0"], jvm_args=["-Dx=$y"])
-        build = (self.root / "a" / "build.gradle.kts").read_text()
-        self.assertIn('version = "21.0.167"', build)
-        self.assertIn('jvmArguments.addAll(listOf<String>("-Dx=\\$y"))', build)
-        self.assertNotIn("{{", build)
+class Launcher(GameTest):
+    """What bichal_launcher makes of the profiles, with the downloads left out."""
+
+    GAME = {
+        "mainClass": "net.minecraft.client.main.Main", "assetIndex": {"id": "5", "url": "u/5.json"},
+        "downloads": {"client": {"url": "u/client.jar"}},
+        "libraries": [
+            {"name": "org.ow2.asm:asm:9.3", "downloads": {"artifact": {"path": "asm-9.3.jar", "url": "u/asm-9.3.jar"}}},
+            {"name": "org.lwjgl:lwjgl:3.3.1:natives-linux", "rules": [{"action": "allow", "os": {"name": "linux"}}],
+             "downloads": {"artifact": {"path": "lwjgl-linux.jar", "url": "u/lwjgl-linux.jar"}}},
+            {"name": "org.lwjgl:lwjgl:3.3.1:natives-macos", "rules": [{"action": "allow", "os": {"name": "osx"}}],
+             "downloads": {"artifact": {"path": "lwjgl-macos.jar", "url": "u/lwjgl-macos.jar"}}}],
+        "arguments": {
+            "jvm": [{"rules": [{"action": "allow", "os": {"name": "osx"}}], "value": ["-XstartOnFirstThread"]}, "-cp", "${classpath}"],
+            "game": ["--gameDir", "${game_directory}", "--assetIndex", "${assets_index_name}",
+                     {"rules": [{"action": "allow", "features": {"is_demo_user": True}}], "value": "--demo"}]}}
+    FABRIC = {
+        "inheritsFrom": "1.20.1", "mainClass": "net.fabricmc.Knot", "arguments": {"jvm": ["-DFabric"], "game": []},
+        "libraries": [{"name": "org.ow2.asm:asm:9.7", "url": "https://maven.example/"}]}
+
+    def test_minecraft_alone_where_an_installer_left_its_profile(self):
+        bichal_launcher.write_profile(self.root / "work" / "minecraft", "1.20.1", self.GAME)
+        client, _ = self.client(lambda root, work: bichal_launcher.Client.vanilla(root, work, "1.20.1", 17, []))
+        self.assertEqual(client.command().count("--gameDir"), 1)
+
+    def test_installing_again_after_a_failure(self):
+        installer = self.root / "installer.jar"
+        with zipfile.ZipFile(installer, "w") as jar:
+            jar.writestr("install_profile.json", '{"version": "neoforge-20.4.253"}')
+        outcomes = iter([BichalError("no network"), None])
+        runs = []
+
+        def run_installer(_, option: str, store: Path, env: dict) -> None:
+            runs.append(option)
+            bichal_launcher.write_profile(store, "neoforge-20.4.253", self.FABRIC)
+            if failure := next(outcomes):
+                raise failure
+
+        def install() -> str:
+            return bichal_launcher.install(self.root / "store", "20.4.253", 17, self.root)
+
+        with mock.patch.multiple(bichal_game, loader_installer=lambda *_: installer, run_installer=run_installer), \
+                mock.patch.object(bichal_launcher, "java_env", lambda _: {}):
+            with self.assertRaises(BichalError):
+                install()
+            self.assertEqual([install(), install()], ["neoforge-20.4.253"] * 2)
+        self.assertEqual(runs, ["--installClient"] * 2)
+
+    def client(self, make) -> tuple[bichal_launcher.Client, dict]:
+        fetched = {}
+
+        def download(url: str, target: Path) -> Path:
+            fetched[target.name] = url
+            target.write_text('{"objects": {"minecraft/sounds/a.ogg": {"hash": "aa1"}, "minecraft/lang/es_es.json": {"hash": "bb2"}}}')
+            return target
+
+        with mock.patch.multiple(bichal_game, download=download, minecraft_url=lambda mc: mc,
+                                 fetch_json=lambda url: self.FABRIC if "loader" in url else self.GAME):
+            return make(self.root / "client", self.root / "work"), fetched
+
+    def test_minecraft_alone(self):
+        client, fetched = self.client(lambda root, work: bichal_launcher.Client.vanilla(root, work, "1.20.1", 17, ["narrator:0"]))
+        self.assertEqual(set(fetched), {"5.json", "1.20.1.jar", "asm-9.3.jar", "lwjgl-linux.jar", "bb2"})
         self.assertEqual((client.game / "options.txt").read_text(), "narrator:0\n")
-        self.assertTrue((client.root / "gradlew").is_file())
-        self.assertIn('neoFormVersion = "1.21.1-1"',
-                      (Client.neoforge(self.root / "b", "1.21.1-1", 21, [], vanilla=True).root / "build.gradle.kts").read_text())
+        command = " ".join(client.command())
+        self.assertIn(f"net.minecraft.client.main.Main --gameDir {client.game} --assetIndex 5", command)
+        for absent in ("--demo", "XstartOnFirstThread", "macos", "${"):
+            self.assertNotIn(absent, command)
 
-    def test_loom_only_remaps_obfuscated_versions(self):
-        def build(minecraft: str) -> str:
-            return (Client.fabric(self.root / minecraft, minecraft, "0.17.0", 21, []).root / "build.gradle.kts").read_text()
-        self.assertIn("fabric-loom-remap", build("1.21.1"))
-        self.assertIn("officialMojangMappings", build("1.21.1"))
-        self.assertNotIn("remap", build("26.1"))
-        self.assertNotIn("mappings(", build("26.1"))
+    def test_a_loader_on_top(self):
+        client, fetched = self.client(lambda root, work: bichal_launcher.Client.of(
+            root, work, "1.20.1", "fabric-0.19.5", 17, [], jvm_args=["-Dx=$y"], program_args=["--quickPlayMultiplayer", "localhost"]))
+        self.assertEqual(fetched["asm-9.7.jar"], "https://maven.example/org/ow2/asm/asm/9.7/asm-9.7.jar")
+        self.assertNotIn("asm-9.3.jar", fetched)
+        command = client.command()
+        main = command.index("net.fabricmc.Knot")
+        self.assertEqual(command[main - 2:main], ["-DFabric", "-Dx=$y"])
+        self.assertEqual(command[-2:], ["--quickPlayMultiplayer", "localhost"])
+        self.assertIn("fabric-loader-0.19.5-1.20.1.jar", " ".join(command))
 
-    def test_the_wrapper_is_there(self):
-        self.assertTrue((BUILD_LOGIC / "gradlew").is_file())
+    def test_installers(self):
+        with mock.patch.object(bichal_game, "download", lambda url, target: url.removeprefix("https://maven.")):
+            self.assertEqual(
+                [bichal_game.loader_installer(loader, self.root) for loader in ("21.1.248", "1.20.1-47.4.32", "neoforge-1.20.1-47.1.106")],
+                ["neoforged.net/releases/net/neoforged/neoforge/21.1.248/neoforge-21.1.248-installer.jar",
+                 "minecraftforge.net/net/minecraftforge/forge/1.20.1-47.4.32/forge-1.20.1-47.4.32-installer.jar",
+                 "neoforged.net/releases/net/neoforged/forge/1.20.1-47.1.106/forge-1.20.1-47.1.106-installer.jar"])
 
 
 class Compat(GameTest):
@@ -122,7 +190,7 @@ class Join(GameTest):
 
     def test_the_client_joins(self):
         class Fake:
-            root = self.root
+            game = self.root
 
             def __init__(self, script: str):
                 self.script = script

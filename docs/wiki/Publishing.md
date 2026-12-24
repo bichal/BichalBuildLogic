@@ -40,9 +40,11 @@ On a `v*` tag, the mod's CI (`mod-ci.yml`) builds its jars and calls `mod-releas
 - **Modrinth**: the universal jar per Minecraft range and loader, game versions,
   dependencies by project id, featured flag moved to the new version.
 - **CurseForge**: the same jar, with display name `<version> <range>` (e.g. `0.2.2 1.21–1.21.6`),
-  Minecraft versions, loader, `Java 21`/`Java 25` and `Client`/`Server` tags all
+  Minecraft versions, loader, `Java 17`/`21`/`25` and `Client`/`Server` tags all
   resolved against CurseForge's list first (an unknown one fails the release instead of
   being dropped), and dependencies by slug.
+
+The build of Minecraft 1.20.1 is for Forge and NeoForge, and says so on both sites.
 
 Version numbers follow `<version>-<range label>` (`0.2.0-1.21.(0-6)`, `0.2.0-1.21.1`), with `-fabric` at the end for
 Fabric, whose files also depend on Fabric API.

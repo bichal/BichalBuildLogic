@@ -90,7 +90,7 @@ jobs:
           set -euo pipefail
           of() { jq -r ".$1" <<< "$TARGET"; }
           python3 bichal-build-logic/tools/bichal_join.py --suite "$VERSION" --minecraft "$(of minecraft)" \
-            --neoforge "$(of neoforge)" --java "$(of java)" --neoform "$(of neoform)" \
+            --neoforge "$(of neoforge)" --java "$(of java)" \
             --fabric-loader "$(of fabric_loader)" --fabric-api "$(of fabric_api)" \
             --work join --summary "$GITHUB_STEP_SUMMARY"
 

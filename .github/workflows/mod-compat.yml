@@ -1,10 +1,10 @@
 name: Mod compat (reusable)
 
-# Checks a mod's release jars on the other Minecraft versions they claim
-# (game_versions in its ["<version>"] blocks): one job per build version builds
-# its jar, then `bichal compat run` installs the NeoForge dedicated server of
-# every claimed version and runs the mod's own check there ([compat] in its
-# TOML). A version that fails must not be claimed. A client-only mod
+# Checks a mod's release jars on every Minecraft version they claim
+# (game_versions in its ["<version>"] blocks): one job per build builds its jar,
+# then `bichal compat run` installs the dedicated server of every claimed
+# version, with the jar's loader, and runs the mod's own check there ([compat] in
+# its TOML). A version that fails must not be claimed. A client-only mod
 # ([compat] side = "client") is run in a game client of each version instead,
 # under Xvfb with Mesa's software OpenGL.
 on:
@@ -36,6 +36,7 @@ jobs:
       client: ${{ steps.compat.outputs.client }}
       source-deps: ${{ steps.ci.outputs.source-deps }}
       cache-key: ${{ steps.ci.outputs.cache-key }}
+      java: ${{ steps.ci.outputs.java }}
     steps:
       - &checkout-mod
         uses: actions/checkout@v7
@@ -61,7 +62,7 @@ jobs:
   check:
     needs: plan
     if: needs.plan.outputs.builds != '[]'
-    name: ${{ matrix.build.version }} jar
+    name: ${{ matrix.build.build }} jar
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -76,6 +77,7 @@ jobs:
       - name: JDKs and Gradle caches
         uses: ./bichal-build-logic/.github/actions/gradle-env
         with:
+          java: ${{ needs.plan.outputs.java }}
           cache-key: ${{ needs.plan.outputs.cache-key }}
 
       - name: Dependencies built from source
@@ -88,7 +90,7 @@ jobs:
 
       # With this runner's native libraries, which are not in the repository: the
       # jar that is checked behaves like the released one.
-      - name: Build the ${{ matrix.build.version }} jar
+      - name: Build the ${{ matrix.build.build }} jar
         env:
           VERSION: ${{ matrix.build.version }}
         run: |
@@ -109,7 +111,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: compat-${{ matrix.build.version }}-logs
+          name: compat-${{ matrix.build.build }}-logs
           path: |
             mod/build/compat/server-*/logs/
             mod/build/compat/server-*/server-console.log
