@@ -27,11 +27,9 @@ def gradle_home() -> Path:
 
 
 def matrix(build_logic: Path = BUILD_LOGIC) -> list[dict]:
-    """The common TOML's version blocks that a profile has, oldest first."""
+    """All shared versions, including those a mod opts into with extra_versions."""
     common = read_toml(build_logic / COMMON_TOML)
-    versions = []
-    for profile in common.get("stonecutter", {}).get("profiles", {}).values():
-        versions += [v for v in profile.get("versions", []) if v not in versions]
+    versions = [name for name, block in common.items() if isinstance(block, dict) and "minecraft_version" in block]
     rows = []
     for v in sorted(versions, key=version_order):
         block = common.get(v, {})

@@ -696,7 +696,7 @@ class Versions(unittest.TestCase):
         return path
 
     def test_profile_and_excludes(self):
-        profile = [row["version"] for row in bichal_versions.matrix()]
+        profile = self.mod.config["stonecutter"]["profiles"]["bichal"]["versions"]
         self.assertEqual(self.mod.available_versions, [v for v in profile if not v.startswith("1.20")])
         self.assertEqual(self.mod.stonecutter_versions, [v for v in self.mod.available_versions if v not in ("1.21.11", "26.1")])
         # the mod's block adds its claim, the common block keeps the builds
@@ -797,6 +797,12 @@ class Versions(unittest.TestCase):
         with self.assertRaises(BichalError):
             bichal_versions.targets(["1.19.4"])
 
+    def test_extra_version_can_be_run_and_is_not_stale(self):
+        row, = bichal_versions.targets(["26.4"])
+        self.assertEqual((row["java"], row["fabric_loader"]), (25, "0.20.1"))
+        self.neoforge_dir(row["neoforge"])
+        self.assertNotIn(row["neoforge"], bichal_versions.stale_neoforge())
+
     def test_matrix_java(self):
         java = {row["version"]: row["java"] for row in bichal_versions.matrix()}
         self.assertEqual((java["1.20.4"], java["1.20.6"], java["1.21.1"], java["26.1"]), (17, 21, 21, 25))
@@ -806,12 +812,12 @@ class Versions(unittest.TestCase):
             return {r.version: r.mods["prof"] for r in bichal_versions.table([self.mod]) if not r.version.startswith("1.20")}
         self.assertEqual({r.mods["prof"] for r in bichal_versions.table([self.mod]) if r.version.startswith("1.20")}, {"-"})
         rows = states()
-        self.assertEqual(rows, {"1.21.1": "builds", "1.21.10": "builds", "1.21.11": "excluded", "26.1": "excluded"})
+        self.assertEqual(rows, {"1.21.1": "builds", "1.21.10": "builds", "1.21.11": "excluded", "26.1": "excluded", "26.4": "-"})
         bichal_versions.use(self.mod, ["1.21.10", "26.1"], switch=False)
         self.assertEqual(bichal_versions.local_subset(self.mod), ["1.21.10", "26.1"])
         rows = states()
         # the active version is always configured, so it counts as local
-        self.assertEqual(rows, {"1.21.1": "local", "1.21.10": "local", "1.21.11": "skipped", "26.1": "local"})
+        self.assertEqual(rows, {"1.21.1": "local", "1.21.10": "local", "1.21.11": "skipped", "26.1": "local", "26.4": "-"})
         bichal_versions.use_all(self.mod, reset=False)
         self.assertIsNone(bichal_versions.local_subset(self.mod))
 
