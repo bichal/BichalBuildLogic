@@ -44,6 +44,18 @@ class Servers(GameTest):
             self.assertFalse(server.start(20))
             self.assertEqual(server.stop(), 3)
 
+    def test_windows_cleanup_after_exit_and_on_timeout(self):
+        game = mock.Mock(pid=123)
+        with mock.patch.object(bichal_game.os, "name", "nt"), mock.patch.object(bichal_game.subprocess, "run") as run:
+            game.poll.return_value = 0
+            bichal_game.kill_tree(game)
+            run.assert_not_called()
+            game.poll.side_effect = [None, 1]
+            bichal_game.kill_tree(game)
+            self.assertEqual(run.call_args.args[0], ["taskkill", "/PID", "123", "/T", "/F"])
+            game.wait.assert_called_once()
+            game.kill.assert_not_called()
+
     def test_nothing_stays_behind(self):
         with self.assertRaises(RuntimeError), self.server(f"sleep 300 & echo $! > game.pid; {DONE}; wait") as server:
             self.assertTrue(server.start(20))

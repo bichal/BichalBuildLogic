@@ -63,6 +63,17 @@ def download(url: str, target: Path) -> Path:
 
 def kill_tree(proc: subprocess.Popen) -> None:
     """Stops `proc` and everything it started (it must be the leader of its process group)."""
+    if os.name == "nt":
+        # Windows has neither killpg nor SIGKILL. An exited JVM has already given up its pid.
+        if proc.poll() is None:
+            try:
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], timeout=20, capture_output=True)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(20)
+        return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(proc.pid, sig)
