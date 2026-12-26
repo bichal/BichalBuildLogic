@@ -34,6 +34,21 @@ They live in `natives/<os>/<arch>/`, which git ignores, and go into the jar as `
 | `-Pbichal.native.target=<os>-<arch>` | that platform only |
 | `-Pbichal.native.buildType`, `cmakeArgs`, `test` | CMake's build type, more arguments for it, and whether to run CTest |
 
+## Keeping them small
+
+There is one for each system in the file most players download, so what a library carries counts five times. Three things
+took a third off those of Celeris and Tessera without changing a byte of what they compute:
+
+- Export only what Java calls. Whatever is exported is kept, used or not, and a static `libstdc++` or `zstd` exports
+  hundreds of names: `-Wl,--exclude-libs,ALL` or a version script on Linux, `-exported_symbol` on macOS, with
+  `-ffunction-sections -fdata-sections` and `--gc-sections` (`-dead_strip`) to drop the rest.
+- Look at what the initialiser of a third-party library reaches. The one of Basis Universal fills the tables of every format.
+- Strip it (`-s`, `-Wl,-x`), and leave out the unwind tables of what is built without exceptions.
+
+`nm -S --size-sort -C` on the library before it is stripped, or the linker's `-Map`, says what is in it.
+
+## Results of the tests
+
 Results of the tests are not reused on a machine with another CPU: a kernel picks its code by what the CPU has.
 
 ## Third-party sources

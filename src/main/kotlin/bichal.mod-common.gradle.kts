@@ -166,6 +166,12 @@ tasks.withType<JavaCompile>().configureEach {
     })
 }
 
+// What CI builds is what players get: without the names of local variables, which only a debugger shows and which are a
+// tenth of the classes. Source files and line numbers stay, for crash reports.
+if (providers.environmentVariable("CI").isPresent) {
+    tasks.withType<JavaCompile>().configureEach { options.debugOptions.debugLevel = "source,lines" }
+}
+
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     jvmArgs(modProps.jvmModules.values.flatMap { it.javaCompilerArgs() }.distinct())

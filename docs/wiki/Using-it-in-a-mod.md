@@ -68,9 +68,9 @@ registers its own runs.
 the version ranges, `${<dependency>_version_range}`, and `${java_version}`, the one the build needs. In a mixin configuration there is only `${java}`, for its
 `compatibilityLevel`.
 
-`icon` (square) and `banner` (wide) are paths in the repository, such as `docs/media/logo.png`. They are packed as
-`assets/<id>/icon.png` and `banner.png`, so the README, the sites and the jar use the same files. The icon goes to
-Fabric's mod list and the banner to NeoForge's.
+`icon` (square) and `banner` (wide) are paths in the repository, such as `docs/media/icon.png`. They are packed as
+`assets/<id>/icon.png` and `banner.png`, as they are: 128x128 is enough for an icon, which is drawn at 32 times the scale of
+the interface, and the full-sized logo is for the sites. The icon goes to Fabric's mod list and the banner to NeoForge's.
 
 ## Fabric
 
