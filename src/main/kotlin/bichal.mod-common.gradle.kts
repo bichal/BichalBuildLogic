@@ -185,6 +185,11 @@ tasks.withType<Test>().configureEach {
         if (launcher.get().metadata.languageVersion.asInt() >= 23) listOf("--sun-misc-unsafe-memory-access=allow")
         else emptyList()
     })
+    // LWJGL unpacks its libraries to a folder all processes of a user share. When the tests of two loaders start at once,
+    // one can load a library the other is still writing, and the JVM dies. As an argument it is no input of the task: the
+    // path differs from one checkout to the next.
+    val natives = temporaryDir.resolve("lwjgl")
+    jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dorg.lwjgl.system.SharedLibraryExtractPath=$natives") })
 }
 
 dependencies {
